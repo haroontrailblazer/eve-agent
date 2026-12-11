@@ -11,6 +11,7 @@ import { findWhatsAppRecipient } from "@/lib/db/channel-identities";
 import { DRAFT_STATES, PIECE_KINDS, SOCIAL_PLATFORM_KEYS } from "@/lib/drafts/types";
 import { editTextToPlatformPosts } from "@/lib/drafts/thread-text";
 import { IDEA_MAX_CHARS, createIdea, getDraft, markIdeaRequested } from "@/lib/drafts/store";
+import { generateImageForDraft } from "@/lib/media/draft-image";
 import { scheduleMessage } from "@/lib/publish/copy";
 import { approveAndSchedule, cancelPublish } from "@/lib/publish/schedule";
 import { PLATFORMS } from "@/lib/platforms";
@@ -150,6 +151,24 @@ export async function retryIdeaAction(input: {
   if (!marked) return { ok: false, message: "That idea is gone." };
 
   return { ok: true, message: buildDraftIdeaRequest({ ideaId: marked.id, ideaText: marked.text }) };
+}
+
+export async function generateDraftImageAction(input: {
+  draftId: string;
+  expectedRevision: number;
+}): Promise<{ ok: true; url: string } | Failure> {
+  const ctx = await context();
+  if (!ctx.ok) return ctx;
+
+  const parsed = draftIdInput.extend({ expectedRevision: z.number().int().min(1) }).safeParse(input);
+  if (!parsed.success) return invalid(parsed.error);
+
+  return generateImageForDraft({
+    brandId: ctx.brandId,
+    userId: ctx.viewer.id,
+    draftId: parsed.data.draftId,
+    expectedRevision: parsed.data.expectedRevision,
+  });
 }
 
 export async function approveDraftAction(input: {

@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => {
     generateOrEditImage: vi.fn(),
     isMediaConfigured: vi.fn(),
     saveMediaAsset: vi.fn(),
+    spendDailyCap: vi.fn(),
   };
 });
 
@@ -20,6 +21,7 @@ vi.mock("@/lib/rate-limit", () => ({
 }));
 vi.mock("@/lib/image-gen", () => ({ generateOrEditImage: mocks.generateOrEditImage }));
 vi.mock("@/lib/media/assets", () => ({ saveMediaAsset: mocks.saveMediaAsset }));
+vi.mock("@/lib/caps/daily", () => ({ spendDailyCap: mocks.spendDailyCap }));
 vi.mock("@/lib/setup", () => ({ isMediaConfigured: mocks.isMediaConfigured }));
 
 const { generateBrandImage } = await import("@/lib/media/generate");
@@ -29,6 +31,7 @@ const input = { brandId: "brand-1", userId: "user-1", prompt: "a red kite" };
 beforeEach(() => {
   mocks.isMediaConfigured.mockReset().mockReturnValue(true);
   mocks.enforceRateLimit.mockReset().mockResolvedValue(undefined);
+  mocks.spendDailyCap.mockReset().mockResolvedValue({ ok: true });
   mocks.generateOrEditImage.mockReset().mockResolvedValue({ base64: "AQID", mediaType: "image/png" });
   mocks.saveMediaAsset.mockReset().mockResolvedValue({ id: "media-1", url: "https://blob.example/media-1.png" });
 });
@@ -68,6 +71,41 @@ describe("generateBrandImage", () => {
     expect(mocks.enforceRateLimit).not.toHaveBeenCalled();
     expect(mocks.generateOrEditImage).not.toHaveBeenCalled();
     expect(mocks.saveMediaAsset).not.toHaveBeenCalled();
+  });
+
+  it("a person at the image cap gets CAP_COPY.images and no image call", async () => {
+    mocks.spendDailyCap.mockResolvedValue({ ok: false, message: "You've used today's 3 images. More tomorrow.", retryAfter: 60 });
+    expect(await generateBrandImage(input)).toEqual({ ok: false, message: "You've used today's 3 images. More tomorrow." });
+    expect(mocks.generateOrEditImage).not.toHaveBeenCalled();
+    expect(mocks.saveMediaAsset).not.toHaveBeenCalled();
+  });
+
+  it("the per-person cap is spent before the per-brand cap", async () => {
+    mocks.spendDailyCap.mockResolvedValue({ ok: false, message: "capped", retryAfter: 60 });
+    await generateBrandImage(input);
+    expect(mocks.enforceRateLimit).not.toHaveBeenCalled();
+
+    const order: string[] = [];
+    mocks.spendDailyCap.mockReset().mockImplementation(async () => {
+      order.push("person");
+      return { ok: true };
+    });
+    mocks.enforceRateLimit.mockReset().mockImplementation(async () => {
+      order.push("brand");
+    });
+    await generateBrandImage(input);
+    expect(order).toEqual(["person", "brand"]);
+  });
+
+  it('spendDailyCap gets kind "images", userId and brandId', async () => {
+    await generateBrandImage(input);
+    expect(mocks.spendDailyCap).toHaveBeenCalledWith({ kind: "images", userId: "user-1", brandId: "brand-1" });
+  });
+
+  it("does not spend the person cap without a Blob store", async () => {
+    mocks.isMediaConfigured.mockReturnValue(false);
+    await generateBrandImage(input);
+    expect(mocks.spendDailyCap).not.toHaveBeenCalled();
   });
 
   it("stops at the daily image limit", async () => {

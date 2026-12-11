@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { useCallback, useRef, useState } from "react";
 import { toast } from "sonner";
 import { retryDraftAction } from "@/app/actions/calendar";
-import { approveDraftAction, restoreDraftAction, skipDraftAction } from "@/app/actions/studio";
+import { approveDraftAction, generateDraftImageAction, restoreDraftAction, skipDraftAction } from "@/app/actions/studio";
 import { DraftCard } from "@/components/harpy/draft-card";
 import { showRequestError } from "@/components/harpy/show-request-error";
 import { canApply, toDisplayStatus } from "@/lib/drafts/state";
@@ -112,7 +112,39 @@ export function StudioDraft({
       >
         {editing ? <DraftEditor draft={draft} onClose={() => onEditChange(false)} refresh={refresh} /> : undefined}
       </DraftCard>
+      <GenerateImage draft={draft} refresh={refresh} />
       <PublishStatus draft={draft} refresh={refresh} timezone={timezone} />
+    </div>
+  );
+}
+
+// A post draft keeps its image prompt until someone asks for the image, so a
+// draft with a prompt and no image offers a Generate image button.
+function GenerateImage({ draft, refresh }: { readonly draft: StudioDraftRecord; readonly refresh: () => Promise<void> }) {
+  const [generating, setGenerating] = useState(false);
+
+  if (!draft.imagePrompt?.trim() || draft.mediaIds.length > 0 || draft.status !== "pending_review") return null;
+
+  async function generate() {
+    if (generating) return;
+    setGenerating(true);
+    try {
+      const result = await generateDraftImageAction({ draftId: draft.id, expectedRevision: draft.revision });
+      if (result.ok) toast.success("Image added to the draft.");
+      else showRequestError(result.message);
+    } catch {
+      showRequestError(STUDIO_ACTION_FAILED_MESSAGE);
+    } finally {
+      await refresh();
+      setGenerating(false);
+    }
+  }
+
+  return (
+    <div className="mt-1 px-1">
+      <Button disabled={generating} onClick={generate} size="sm" type="button" variant="outline">
+        {generating ? "Generating image..." : "Generate image"}
+      </Button>
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import { spendDailyCap } from "@/lib/caps/daily";
 import { generateOrEditImage, type SourceImage } from "@/lib/image-gen";
 import { errorMessage } from "@/lib/mcp-client";
 import { saveMediaAsset } from "@/lib/media/assets";
@@ -20,6 +21,12 @@ export async function generateBrandImage(input: {
 }): Promise<{ readonly ok: true; readonly mediaId: string; readonly url: string } | { readonly ok: false; readonly message: string }> {
   if (!isMediaConfigured()) {
     return { ok: false, message: MEDIA_NOT_CONFIGURED_MESSAGE };
+  }
+
+  // The per-person cap comes first. The brand's 50 a day stays the outer ceiling.
+  const daily = await spendDailyCap({ kind: "images", userId: input.userId, brandId: input.brandId });
+  if (!daily.ok) {
+    return { ok: false, message: daily.message };
   }
 
   try {
