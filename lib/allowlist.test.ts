@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { getAllowedEmails, getOwnerEmail, isEmailAllowed } from "@/lib/allowlist";
+import {
+  getAllowedEmails,
+  getOwnerEmail,
+  isEmailAllowed,
+  isOwnerEmail,
+  isPreApprovedEmail,
+} from "@/lib/allowlist";
 
 const env = {
   HARPY_OWNER_EMAIL: "o@x.com",
@@ -56,5 +62,27 @@ describe("isEmailAllowed", () => {
 
   it("fails closed when the list is empty", () => {
     expect(isEmailAllowed("o@x.com", {})).toBe(false);
+  });
+});
+
+describe("isOwnerEmail", () => {
+  it("matches after trimming and lowercasing on both sides", () => {
+    expect(isOwnerEmail(" Owner@X.com ", { HARPY_OWNER_EMAIL: "owner@x.com" })).toBe(true);
+    expect(isOwnerEmail("owner@x.com", { HARPY_OWNER_EMAIL: " OWNER@x.com " })).toBe(true);
+  });
+
+  it("is false for a missing email or an unset owner", () => {
+    expect(isOwnerEmail(null, { HARPY_OWNER_EMAIL: "owner@x.com" })).toBe(false);
+    expect(isOwnerEmail("owner@x.com", {})).toBe(false);
+  });
+});
+
+describe("isPreApprovedEmail", () => {
+  it("checks HARPY_ALLOWED_EMAILS in any case", () => {
+    expect(isPreApprovedEmail("A@x.com", { HARPY_ALLOWED_EMAILS: " a@x.com, ,b@x.com" })).toBe(true);
+  });
+
+  it("does not count the owner unless listed", () => {
+    expect(isPreApprovedEmail("o@x.com", { HARPY_OWNER_EMAIL: "o@x.com" })).toBe(false);
   });
 });

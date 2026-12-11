@@ -2,7 +2,7 @@
 // HARPY_ALLOWED_EMAILS adds more people as a comma-separated list. An empty
 // list allows nobody, so a missing env var fails closed.
 
-type Env = Readonly<Record<string, string | undefined>>;
+export type Env = Readonly<Record<string, string | undefined>>;
 
 function normalizeEmail(value: string | null | undefined): string | null {
   const normalized = value?.trim().toLowerCase();
@@ -28,4 +28,21 @@ export function isEmailAllowed(email: string | null | undefined, env: Env = proc
   const normalized = normalizeEmail(email);
 
   return normalized !== null && getAllowedEmails(env).includes(normalized);
+}
+
+export function isOwnerEmail(email: string | null | undefined, env: Env = process.env): boolean {
+  const normalized = normalizeEmail(email);
+
+  return normalized !== null && normalized === getOwnerEmail(env);
+}
+
+export function isPreApprovedEmail(email: string | null | undefined, env: Env = process.env): boolean {
+  const normalized = normalizeEmail(email);
+
+  if (normalized === null) return false;
+
+  return (env.HARPY_ALLOWED_EMAILS ?? "")
+    .split(",")
+    .map(normalizeEmail)
+    .includes(normalized);
 }
