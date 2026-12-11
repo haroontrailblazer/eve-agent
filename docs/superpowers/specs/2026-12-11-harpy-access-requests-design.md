@@ -1,6 +1,6 @@
 # harpy access requests: design
 
-Date: 2026-12-11. Status: waiting for the owner's approval.
+Date: 2026-12-11. Status: approved by the owner on 2026-12-11 ("go ahead"). Built after stage 4, on top of its branch.
 
 **Calls made for the owner (check these):** signing in is the request (approach 1); each approved person gets their own brand; Remove always works, even on pre-approved emails; a Slack thread stays with the brand that started it; the owner hears about requests through a sidebar count only, with no WhatsApp ping yet.
 
@@ -91,7 +91,7 @@ The owner handed over the how (they asked for decisions to be made for them), so
 ## Constraints
 
 - Production and preview share one Neon database (see the deploy notes), so tests and evals must not write access rows to it.
-- Auto mode can't run production migrations: the owner runs `! pnpm db:migrate:production` for 0012 before merging.
+- Auto mode can't run production migrations: the owner runs `! pnpm db:migrate:production` for the new migration (0013) before merging.
 - `HARPY_OWNER_EMAIL` stays required: without it nobody can approve anyone.
 - Better Auth 1.5.5 database hooks and the eve `ForbiddenError` already in use are the mechanisms. No new dependencies.
 
