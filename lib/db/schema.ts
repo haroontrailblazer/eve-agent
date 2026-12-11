@@ -20,12 +20,18 @@ import type {
   RevisionKind,
   SocialPlatform,
 } from "@/lib/drafts/types";
+import type { JobKind, JobStatus } from "@/lib/jobs/types";
 import type {
   NotificationDelivery,
   NotificationKind,
   NotificationPayload,
   NotificationStatus,
 } from "@/lib/notify/types";
+import type {
+  PublicationStatus,
+  PublishedPart,
+  SocialAccountStatus,
+} from "@/lib/social/types";
 
 export const user = pgTable("user", {
   id: text("id").primaryKey(),
@@ -314,6 +320,7 @@ export const draft = pgTable(
     error: text("error"),
     notes: text("notes").notNull().default(""),
     revisionRequestedAt: tstz("revision_requested_at"),
+    publishNotifiedAt: tstz("publish_notified_at"),
     createdAt: tstz("created_at").notNull().defaultNow(),
     updatedAt: tstz("updated_at").notNull().defaultNow(),
   },
@@ -449,6 +456,85 @@ export const waMessageMap = pgTable(
   ],
 );
 
+// Publishing (Phase 4)
+export const socialAccount = pgTable(
+  "social_account",
+  {
+    id: text("id").primaryKey(),
+    brandId: brandIdColumn(),
+    platform: text("platform").$type<SocialPlatform>().notNull(),
+    provider: text("provider").notNull().default("direct"),
+    externalUserId: text("external_user_id").notNull(),
+    handle: text("handle").notNull(),
+    accessTokenEnc: text("access_token_enc").notNull(),
+    refreshTokenEnc: text("refresh_token_enc"),
+    accessExpiresAt: tstz("access_expires_at"),
+    refreshExpiresAt: tstz("refresh_expires_at"),
+    scopes: text("scopes").notNull().default(""),
+    status: text("status").$type<SocialAccountStatus>().notNull().default("active"),
+    lastError: text("last_error"),
+    tokensUpdatedAt: tstz("tokens_updated_at").notNull().defaultNow(),
+    connectedByUserId: text("connected_by_user_id").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    createdAt: tstz("created_at").notNull().defaultNow(),
+    updatedAt: tstz("updated_at").notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex("idx_social_account_brand_platform").on(table.brandId, table.platform)],
+);
+
+export const postPublication = pgTable(
+  "post_publication",
+  {
+    id: text("id").primaryKey(),
+    brandId: brandIdColumn(),
+    draftId: text("draft_id")
+      .notNull()
+      .references(() => draft.id, { onDelete: "cascade" }),
+    revision: integer("revision").notNull(),
+    platform: text("platform").$type<SocialPlatform>().notNull(),
+    idempotencyKey: text("idempotency_key").notNull(),
+    status: text("status").$type<PublicationStatus>().notNull().default("sending"),
+    parts: jsonb("parts").$type<PublishedPart[]>().notNull().default(sql`'[]'::jsonb`),
+    pendingRef: text("pending_ref"),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    startedAt: tstz("started_at").notNull().defaultNow(),
+    finishedAt: tstz("finished_at"),
+    createdAt: tstz("created_at").notNull().defaultNow(),
+    updatedAt: tstz("updated_at").notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("idx_post_publication_key").on(table.idempotencyKey),
+    index("idx_post_publication_brand_started").on(table.brandId, table.startedAt),
+  ],
+);
+
+// The job table: one row per unit of background work, claimed with a lease.
+export const scheduledJob = pgTable(
+  "scheduled_job",
+  {
+    id: text("id").primaryKey(),
+    brandId: brandIdColumn(),
+    kind: text("kind").$type<JobKind>().notNull(),
+    payload: jsonb("payload").notNull(),
+    nextRunAt: tstz("next_run_at").notNull(),
+    status: text("status").$type<JobStatus>().notNull().default("pending"),
+    leaseUntil: tstz("lease_until"),
+    leaseToken: text("lease_token"),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    dedupeKey: text("dedupe_key").notNull(),
+    wakeRequestedFor: tstz("wake_requested_for"),
+    createdAt: tstz("created_at").notNull().defaultNow(),
+    updatedAt: tstz("updated_at").notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("idx_scheduled_job_dedupe").on(table.dedupeKey),
+    index("idx_scheduled_job_due").on(table.status, table.nextRunAt),
+  ],
+);
+
 export type Chat = typeof chat.$inferSelect;
 export type ChatEvent = typeof chatEvent.$inferSelect;
 export type User = typeof user.$inferSelect;
@@ -468,3 +554,6 @@ export type VoiceExampleRow = typeof voiceExample.$inferSelect;
 export type VoicePreferenceRow = typeof voicePreference.$inferSelect;
 export type Notification = typeof notification.$inferSelect;
 export type WaMessageMap = typeof waMessageMap.$inferSelect;
+export type SocialAccount = typeof socialAccount.$inferSelect;
+export type PostPublication = typeof postPublication.$inferSelect;
+export type ScheduledJob = typeof scheduledJob.$inferSelect;

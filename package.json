@@ -37,6 +37,7 @@
     "@streamdown/math": "1.0.2",
     "@streamdown/mermaid": "1.0.2",
     "@tailwindcss/postcss": "4.3.0",
+    "@upstash/qstash": "2.13.0",
     "@upstash/redis": "1.38.0",
     "@vercel/analytics": "2.0.1",
     "@vercel/blob": "^2.8.2",

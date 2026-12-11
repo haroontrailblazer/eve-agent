@@ -145,6 +145,7 @@ export function rawDraftRow(row: Record<string, unknown>): Draft {
     error: strOrNull(row.error),
     notes: String(row.notes ?? ""),
     revisionRequestedAt: toDateOrNull(row.revision_requested_at),
+    publishNotifiedAt: toDateOrNull(row.publish_notified_at),
     createdAt: toDate(row.created_at),
     updatedAt: toDate(row.updated_at),
   };
