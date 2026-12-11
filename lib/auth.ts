@@ -43,6 +43,9 @@ export const auth = betterAuth({
       generateId: () => randomUUID(),
     },
   },
+  // The app never edits a profile, and a waiting person could set any name or
+  // image the owner then sees on the Access page.
+  disabledPaths: ["/update-user"],
   onAPIError: {
     errorURL: "/auth/error",
   },

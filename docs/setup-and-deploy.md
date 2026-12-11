@@ -406,7 +406,7 @@ HARPY_EVAL_AS_OWNER=1 pnpm evals
 
 ## Stage 3: WhatsApp and Slack
 
-Stage 3 adds WhatsApp as a second way to talk to harpy: text, voice notes and photos in, drafts back as review cards with Approve, Edit and Skip buttons. It also lets a linked Slack user act as the owner. Nothing publishes; Approve still marks a draft approved and it waits in Studio under Up next. Follow the [WhatsApp setup runbook](whatsapp-setup.md) for the Meta side.
+Stage 3 adds WhatsApp as a second way to talk to harpy: text, voice notes and photos in, drafts back as review cards with Approve, Edit and Skip buttons. It also lets a linked Slack user act as themselves, with their own brand (teammates who joined the owner's brand earlier keep it). Nothing publishes; Approve still marks a draft approved and it waits in Studio under Up next. Follow the [WhatsApp setup runbook](whatsapp-setup.md) for the Meta side.
 
 ### Deploy notes
 

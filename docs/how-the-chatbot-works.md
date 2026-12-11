@@ -226,7 +226,7 @@ WhatsApp is a second front door to the same agent. The channel is `agent/channel
 6. **Attachments.** Locations and stickers are dropped.
 7. **Voice.** A voice note is transcribed with `openai/whisper-1` and the transcript becomes the message text. The agent is told it came from a voice note. If transcription fails, the sender is asked to type it.
 8. **Edit target.** If an edit marker is waiting, or the message replies to one of harpy's cards, the draft is marked as having a revision request and the turn is told to call `revise_draft` and then `submit_for_review` for that draft only.
-9. **Turn.** Everything else starts an eve turn as the owner principal, with the sender's number in `auth.attributes`.
+9. **Turn.** Everything else starts an eve turn as the linked sender, with their own brand, and with the sender's number in `auth.attributes`.
 
 Each reply is posted once, complete, because WhatsApp can't edit sent messages. The short line the model writes before a tool such as `draft_posts` is posted too, but only the first one in a turn (`planWhatsAppReply` in `lib/whatsapp/reply.ts`).
 
@@ -255,7 +255,7 @@ Delivery statuses (sent, delivered, read, failed) arrive on the same webhook, bu
 
 ### Slack identity
 
-Slack runs on the same principal. A user makes a code with Link Slack on the Channels page and sends `LINK <code>` to harpy in a Slack DM (`lib/slack-auth.ts`). From then on that Slack user acts as their own brand: drafts show as "via Slack" in Studio and Brand voice preferences apply. Approval prompts resumed in Slack keep the linked principal. Each Slack thread stays with the brand that started it (`slack_thread`). A mention or DM from another brand in someone else's thread gets "This thread belongs to someone else's harpy. Message me directly.", and a plain message from another brand is ignored. Someone who isn't linked gets a hint to link in DMs and mentions, and silence elsewhere. In a channel, harpy answers a message without a mention only in a thread it is already in.
+Slack runs on the same principal. A user makes a code with Link Slack on the Channels page and sends `LINK <code>` to harpy in a Slack DM (`lib/slack-auth.ts`). From then on that Slack user acts as their own brand: drafts show as "via Slack" in Studio and Brand voice preferences apply. Approval prompts resumed in Slack keep the linked principal. Each Slack thread stays with the brand that started it (`slack_thread`). A thread that already has an eve session but no `slack_thread` row predates thread records. `decideSlackInbound` claims it for the owner's brand (the brand owned by the user with `HARPY_OWNER_EMAIL`), not for the sender, the first time any linked sender with a brand writes in it, and only for a non-DM message. If the owner has no brand yet, it is claimed for that sender instead. A DM, or a thread with no session, is claimed for the sender. After the claim, anyone from another brand gets the "someone else's harpy" reply or is ignored, as below. A button click or modal answer never claims a thread: with no row it is checked against the owner's brand. A mention or DM from another brand in someone else's thread gets "This thread belongs to someone else's harpy. Message me directly.", and a plain message from another brand is ignored. Someone who isn't linked gets a hint to link in DMs and mentions, and silence elsewhere. In a channel, harpy answers a message without a mention only in a thread it is already in.
 
 ## Publishing
 

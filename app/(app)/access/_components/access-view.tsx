@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { decideAccessAction, listAccessRequestsAction } from "@/app/actions/access";
+import { PageHeader } from "@/components/harpy/page-header";
 import { ConfirmActionButton } from "@/components/harpy/confirm-action-button";
 import { showRequestError } from "@/components/harpy/show-request-error";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -88,6 +89,7 @@ export function AccessView() {
 
   return (
     <>
+      <PageHeader description={ACCESS_COPY.pageDescription} title="Access" />
       {sections.map((section) => (
         <Section key={section.key} title={section.title}>
           <Card className="gap-0 p-0">

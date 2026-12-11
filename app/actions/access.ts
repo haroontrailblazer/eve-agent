@@ -12,7 +12,8 @@ export async function listAccessRequestsAction(): Promise<
 > {
   try {
     return await listAccessForOwner(await getServerViewer());
-  } catch {
+  } catch (error) {
+    console.error("Could not list access requests", error);
     return { message: ACCESS_COPY.failed, ok: false };
   }
 }
@@ -37,7 +38,8 @@ export async function decideAccessAction(input: {
       decision: input.decision,
       userId: input.userId,
     });
-  } catch {
+  } catch (error) {
+    console.error("Could not decide access", error);
     return { message: ACCESS_COPY.failed, ok: false };
   }
 }

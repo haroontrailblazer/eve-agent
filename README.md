@@ -29,7 +29,7 @@ Not in stage 2: nothing publishes (Approve marks a draft approved and it waits i
 ## Stage 3 status: WhatsApp
 
 - **WhatsApp.** Message harpy with text, voice notes and photos. Drafts come back as review cards with Approve, Edit and Skip buttons, and an idea in Studio can be sent to WhatsApp. Outside the 24-hour window harpy sends a message template instead. Setup is in the [WhatsApp setup runbook](docs/whatsapp-setup.md).
-- **Slack identity.** A linked Slack user acts as the owner, and drafts show as "via Slack".
+- **Slack identity.** A linked Slack user acts as themselves, with their own brand (teammates who joined the owner's brand earlier keep it), and drafts show as "via Slack".
 
 Migration 0011 only adds tables. See the [stage 3 notes and owner checklist](docs/setup-and-deploy.md#stage-3-whatsapp-and-slack).
 
