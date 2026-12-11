@@ -265,6 +265,10 @@ An approved draft whose account isn't connected waits. When the account connects
 
 A scheduled draft becomes a `publish_post` row in `scheduled_job`. QStash calls `/jobs/tick` when a job is due, and a heartbeat every 5 minutes covers anything missed. The tick claims due jobs with a conditional update, runs them for up to 240 seconds, and retries a failed job after 1, 5 and 15 minutes. The provider code for X, Threads and LinkedIn lives in `lib/social/providers/`. Tokens are stored encrypted and refreshed under a short Redis lock. When a post is published, fails, or a connection needs renewing, a notify job sends the message on WhatsApp. See [Social setup](social-setup.md) for the apps and QStash.
 
+## Local writer and daily caps
+
+The local writer runs in the browser: Studio calls Ollama on the person's own computer, and the server prepares each prompt, checks each answer and saves the draft, so it enforces the same rules as the cloud writer. See [Local writer](local-writer.md). Daily caps are per person per day and reset at midnight in the brand's time zone (`lib/caps/`). Cloud turns (20) are counted in `lib/eve-auth.ts` for web chat and Studio, in the WhatsApp inbound planner and in the Slack inbound decision. Images (3) are counted in `lib/media/generate.ts`. Voice notes (10) are counted in the WhatsApp inbound planner. A refusal on the web is a 403 with the code `daily_cap`. The owner (`isOwnerEmail`) is never capped, the hourly limits still apply to everyone, and with no Redis the caps allow.
+
 ## Invariants
 
 - harpy never replies to, transcribes for or starts a turn for a WhatsApp sender with no linked identity.

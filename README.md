@@ -89,6 +89,7 @@ Without Docker, `pnpm eve:build` uses the `just-bash` sandbox provider, which is
 - [How the chatbot works](docs/how-the-chatbot-works.md): chat hook, persistence, legacy chats, access requests, media, secrets, shell.
 - [Setup and deployment](docs/setup-and-deploy.md): env vars, migrations, Blob, Hobby notes, owner checklist.
 - [WhatsApp setup](docs/whatsapp-setup.md): the Meta runbook and the seven message templates.
+- [Local writer](docs/local-writer.md): draft in Studio on your own computer with Ollama, setup, troubleshooting and daily caps.
 
 ## Agent code
 

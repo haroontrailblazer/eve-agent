@@ -488,6 +488,34 @@ Tick an item only when you observe it.
 6. On the waiting screen, "Use a different Vercel account" signs out. After you sign out at vercel.com, signing in lets you pick another account.
 7. If Slack is set up: approve the test account again, link its Slack on Channels, and mention harpy in one of your own harpy threads from it. harpy answers "This thread belongs to someone else's harpy. Message me directly." Then remove it again.
 
+## Local writer and daily caps
+
+Studio can draft and revise on the person's own computer with Ollama, set up from Settings. The server still builds prompts, checks answers and saves drafts. Each person also gets daily caps on cloud turns, images and voice notes. The guide for people is [Local writer](local-writer.md).
+
+### Deploy notes
+
+- There are no new env vars and no migration. Nothing to run before or after merging.
+- Caps need Redis, which harpy already uses. Without it, caps allow everything.
+- Caps are per person per day and reset at midnight in the brand's time zone (UTC if the zone is invalid): 20 cloud turns, 3 images and 10 voice notes. The owner (`HARPY_OWNER_EMAIL`) is never capped. A refusal is a 403 with the code `daily_cap`.
+- Cap messages:
+  - Cloud turns: `You've used today's 20 harpy messages. Studio can keep drafting with the local writer on your computer. More messages tomorrow.`
+  - Images: `You've used today's 3 images. More tomorrow.`
+  - Voice notes: `You've used today's 10 voice notes. Type your message instead, or try tomorrow.`
+- The local writer works in Chrome, Edge and Firefox. Safari isn't supported: it blocks an https page from calling `http://localhost`. Chrome 142 and later asks for "local network access" permission.
+- Links aren't read locally, so a draft from a link needs the cloud writer.
+- Rollback: reverting the merge removes the caps and the local writer. Nothing is stored that needs cleaning up.
+
+### Local writer owner checklist
+
+Tick an item only when you observe it.
+
+1. Set up the local writer on a Windows laptop from Settings. The card reaches "Ready: Gemma 4 E4B." and Write a test post returns a post.
+2. In Studio, with the local writer chosen, draft an X thread and a LinkedIn post. Each target shows its own progress and ends saved.
+3. Start a local draft, go to Settings before it finishes, come back: the card shows Retry, not a spinner.
+4. As a non-owner, send 20 messages. The 21st is refused with the cloud turns message, and Studio still drafts locally.
+5. As the owner, send past 20 messages. You are never refused.
+6. As a non-owner, generate images. The 4th is refused with "You've used today's 3 images. More tomorrow."
+
 ## Troubleshooting
 
 If chat is disabled and says setup is required, check the tooltip. Missing migrations will show as `database migrations`. Run:
