@@ -56,6 +56,10 @@ export function LocalWriterCard() {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ post: string; seconds: number } | null>(null);
   const prefsRef = useRef(prefs);
+  const mounted = useRef(false);
+  const checkSeq = useRef(0);
+  const testAbort = useRef<AbortController | null>(null);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const savePrefs = useCallback((next: LocalWriterPrefs) => {
     prefsRef.current = next;
@@ -65,23 +69,25 @@ export function LocalWriterCard() {
 
   const refresh = useCallback(
     async (model?: string) => {
+      const seq = ++checkSeq.current;
+      const tag = model ?? prefsRef.current.model;
       setChecking(true);
-      try {
-        const tag = model ?? prefsRef.current.model;
-        const next = await checkLocalWriter(tag);
-        setStatus(next);
-        setPermission(await localNetworkPermission());
-        const ready = next.state === "ready";
-        if (prefsRef.current.ready !== ready) savePrefs({ ...prefsRef.current, ready });
-        return next;
-      } finally {
-        setChecking(false);
-      }
+      const next = await checkLocalWriter(tag);
+      const nextPermission = await localNetworkPermission();
+      // Drop the result if the card is gone, a newer check started, or the
+      // person switched models while this one was out.
+      if (!mounted.current || seq !== checkSeq.current || tag !== prefsRef.current.model) return;
+      setStatus(next);
+      setPermission(nextPermission);
+      const ready = next.state === "ready";
+      if (prefsRef.current.ready !== ready) savePrefs({ ...prefsRef.current, ready });
+      setChecking(false);
     },
     [savePrefs],
   );
 
   useEffect(() => {
+    mounted.current = true;
     const stored = readPrefs(window.localStorage);
     prefsRef.current = stored;
     setPrefs(stored);
@@ -90,7 +96,12 @@ export function LocalWriterCard() {
     const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
     setRecommendNote(recommendModel(memory).note);
     void refresh(stored.model);
-    return () => pullAbort.current?.abort();
+    return () => {
+      mounted.current = false;
+      pullAbort.current?.abort();
+      testAbort.current?.abort();
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+    };
   }, [refresh]);
 
   const command = os && origin ? originCommand(os, origin) : null;
@@ -100,7 +111,8 @@ export function LocalWriterCard() {
     try {
       await navigator.clipboard.writeText(command.command);
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => setCopied(false), 2000);
     } catch {
       toast.error("Could not copy. Select the command and copy it.");
     }
@@ -115,24 +127,30 @@ export function LocalWriterCard() {
     try {
       await pullModel(
         prefs.model,
-        (p) => setProgress({ completed: p.completed, total: p.total }),
+        (p) => {
+          if (mounted.current) setProgress({ completed: p.completed, total: p.total });
+        },
         { signal: controller.signal },
       );
-      toast.success("Model downloaded");
+      if (mounted.current) toast.success("Model downloaded");
     } catch (err) {
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && mounted.current) {
         toast.error(err instanceof Error ? err.message : "The download failed.");
       }
     } finally {
-      setPulling(false);
-      setProgress(null);
       pullAbort.current = null;
-      await refresh();
+      if (mounted.current) {
+        setPulling(false);
+        setProgress(null);
+        await refresh();
+      }
     }
   }
 
   async function runTest() {
     if (testing) return;
+    const controller = new AbortController();
+    testAbort.current = controller;
     setTesting(true);
     setTestResult(null);
     const started = Date.now();
@@ -142,7 +160,10 @@ export function LocalWriterCard() {
         { role: "user", content: "Write one short, friendly social media post about a coffee shop opening on Monday." },
       ],
       format: TEST_FORMAT,
+      signal: controller.signal,
     });
+    testAbort.current = null;
+    if (!mounted.current) return;
     setTesting(false);
     if (!result.ok) {
       toast.error(result.message);
@@ -172,6 +193,11 @@ export function LocalWriterCard() {
         <p className="text-small text-foreground">{status ? statusLine(status) : "Checking..."}</p>
         <Badge variant={ready ? "default" : "secondary"}>{ready ? "ready" : "not ready"}</Badge>
       </div>
+      {status?.state === "unreachable" ? (
+        <p className="-mt-3 text-meta text-muted-foreground">
+          Start Ollama, and check step 2 if you&apos;ve just installed it.
+        </p>
+      ) : null}
 
       <div className="flex flex-col gap-1">
         <h3 className="text-small font-medium text-foreground">What your computer needs</h3>
