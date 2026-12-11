@@ -4,6 +4,8 @@ import type { DraftRecord } from "@/lib/drafts/records";
 const mocks = vi.hoisted(() => ({
   approveAndSchedule: vi.fn(),
   cancelPublish: vi.fn(),
+  retryDraft: vi.fn(),
+  getNotification: vi.fn(),
   getBrandSettings: vi.fn(),
   skipDraft: vi.fn(),
   getDraft: vi.fn(),
@@ -15,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   redis: {
     set: vi.fn(),
     getdel: vi.fn(),
+    del: vi.fn(),
   },
   hasRedis: true,
 }));
@@ -26,7 +29,9 @@ vi.mock("@/lib/review", async (importOriginal) => ({
 vi.mock("@/lib/publish/schedule", () => ({
   approveAndSchedule: mocks.approveAndSchedule,
   cancelPublish: mocks.cancelPublish,
+  retryDraft: mocks.retryDraft,
 }));
+vi.mock("@/lib/notify/store", () => ({ getNotification: mocks.getNotification }));
 vi.mock("@/lib/db/brands", () => ({ getBrandSettings: mocks.getBrandSettings }));
 vi.mock("@/lib/drafts/store", () => ({ getDraft: mocks.getDraft, listDraftsForIdea: mocks.listDraftsForIdea }));
 vi.mock("@/lib/whatsapp/cloud-api", async (importOriginal) => ({
@@ -134,6 +139,79 @@ describe("pending edit marker", () => {
   it("gives null without redis", async () => {
     mocks.hasRedis = false;
     expect(await takePendingEdit("4915")).toBeNull();
+  });
+});
+
+describe("publishing taps", () => {
+  it("retry calls retryDraft and replies with the schedule message", async () => {
+    mocks.retryDraft.mockResolvedValue({
+      review: { ok: true, draft: draft("d1", "failed", 3) },
+      schedule: { kind: "scheduled", at: "2026-12-11T10:00:00.000Z", now: true },
+    });
+    await handleHarpyAction({ ...base, action: { verb: "retry", draftId: "d1", revision: 3 } });
+
+    expect(mocks.retryDraft).toHaveBeenCalledWith(
+      expect.objectContaining({ brandId: "b1", draftId: "d1", expectedRevision: 3 }),
+    );
+    expect(sentTexts()).toEqual(["Publishing the LinkedIn post now. I'll send the link when it's live."]);
+  });
+
+  it("retry on a draft that moved on replies with the review failure", async () => {
+    mocks.retryDraft.mockResolvedValue({
+      review: { ok: false, reason: "invalid_state", draft: draft("d1", "published", 3) },
+      schedule: null,
+    });
+    await handleHarpyAction({ ...base, action: { verb: "retry", draftId: "d1", revision: 3 } });
+    expect(sentTexts()).toHaveLength(1);
+  });
+
+  it("open and channels reply with links", async () => {
+    await handleHarpyAction({ ...base, tapId: "t1", action: { verb: "open", draftId: "d1" } });
+    await handleHarpyAction({ ...base, tapId: "t2", action: { verb: "channels" } });
+    expect(sentTexts()).toEqual([
+      expect.stringMatching(/^Open it in harpy: .+\/calendar$/),
+      expect.stringMatching(/^Open Channels: .+\/channels$/),
+    ]);
+  });
+
+  it("posted replies with the links stored on the notification", async () => {
+    mocks.getNotification.mockResolvedValue({
+      brandId: "b1",
+      payload: {
+        kind: "post_published",
+        drafts: [
+          { id: "d1", platform: "x", url: "https://x.com/1" },
+          { id: "d2", platform: "threads", url: null },
+        ],
+      },
+    });
+    await handleHarpyAction({ ...base, action: { verb: "posted", notificationId: "n1" } });
+    expect(sentTexts()).toEqual(["Posted:\nX: https://x.com/1\nThreads: live"]);
+  });
+
+  it("posted ignores a notification from another brand", async () => {
+    mocks.getNotification.mockResolvedValue({
+      brandId: "other",
+      payload: { kind: "post_published", drafts: [{ id: "d1", platform: "x", url: null }] },
+    });
+    await handleHarpyAction({ ...base, action: { verb: "posted", notificationId: "n1" } });
+    expect(mocks.sendWhatsApp).not.toHaveBeenCalled();
+  });
+
+  it("releases the tap claim and rethrows when the work throws", async () => {
+    mocks.retryDraft.mockRejectedValue(new Error("db down"));
+    await expect(
+      handleHarpyAction({ ...base, tapId: "t9", action: { verb: "retry", draftId: "d1", revision: 3 } }),
+    ).rejects.toThrow("db down");
+    expect(mocks.redis.del).toHaveBeenCalledWith("wa:tap:t9");
+  });
+
+  it("logs only the code when a reply fails", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.sendWhatsApp.mockResolvedValue({ ok: false, code: 131000, windowClosed: false, message: "secret body" });
+    await handleHarpyAction({ ...base, action: { verb: "channels" } });
+    expect(spy).toHaveBeenCalledWith("whatsapp reply failed", 131000);
+    spy.mockRestore();
   });
 });
 

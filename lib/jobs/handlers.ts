@@ -1,7 +1,11 @@
 import type { JobHandlers } from "@/lib/jobs/types";
+import { notifyFailedJob, notifyPublishedJob, notifyReconnectJob } from "@/lib/notify/publishing";
 import { runPublishJob } from "@/lib/publish/run";
 
-// Tasks 12 and 13 add their handlers here.
+// Task 13 adds token_upkeep here.
 export const JOB_HANDLERS: JobHandlers = {
   publish_post: runPublishJob,
+  notify_published: notifyPublishedJob,
+  notify_failed: notifyFailedJob,
+  notify_reconnect: notifyReconnectJob,
 };

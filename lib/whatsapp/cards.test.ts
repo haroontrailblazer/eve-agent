@@ -55,6 +55,32 @@ describe("harpy action ids", () => {
   });
 });
 
+describe("publishing action ids", () => {
+  it("parses retry with a draft and revision", () => {
+    expect(parseHarpyActionId("harpy:retry:d1:3")).toEqual({ verb: "retry", draftId: "d1", revision: 3 });
+  });
+
+  it("round-trips retry, open, posted and channels", () => {
+    for (const action of [
+      { verb: "retry", draftId: "d1", revision: 3 },
+      { verb: "open", draftId: "d1" },
+      { verb: "posted", notificationId: "n1" },
+      { verb: "channels" },
+    ] as const) {
+      expect(parseHarpyActionId(harpyActionId(action))).toEqual(action);
+    }
+    expect(harpyActionId({ verb: "posted", notificationId: "n1" })).toBe("harpy:posted:n1");
+    expect(harpyActionId({ verb: "channels" })).toBe("harpy:channels");
+  });
+
+  it("rejects malformed publishing ids", () => {
+    expect(parseHarpyActionId("harpy:retry:d1")).toBeNull();
+    expect(parseHarpyActionId("harpy:open:")).toBeNull();
+    expect(parseHarpyActionId("harpy:posted:")).toBeNull();
+    expect(parseHarpyActionId("harpy:channels:x")).toBeNull();
+  });
+});
+
 describe("reviewCardMessages", () => {
   it("builds one card with an image header and three buttons", () => {
     const messages = reviewCardMessages({

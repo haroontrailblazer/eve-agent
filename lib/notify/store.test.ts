@@ -9,6 +9,7 @@ const {
   claimFailedNotification,
   claimTemplateFallback,
   findNotificationByProviderMessageId,
+  findRetryableNotification,
   findWaMessage,
   getNotification,
   insertNotification,
@@ -179,5 +180,32 @@ describe("wa message map", () => {
   it("returns null for an unknown wamid", async () => {
     mocks.execute.mockResolvedValueOnce({ rows: [] });
     expect(await findWaMessage("wamid.x")).toBeNull();
+  });
+});
+
+describe("outbox claims", () => {
+  it("claimTemplateFallback also takes pending rows", async () => {
+    mocks.execute.mockResolvedValueOnce({ rows: [] });
+    await claimTemplateFallback("n1");
+    const { sql } = render(mocks.execute.mock.calls[0][0]);
+    expect(sql).toContain(`"status" = 'pending'`);
+    expect(sql).toContain(`"status" = 'sent' and "delivery" = 'service'`);
+    expect(sql).toContain(`"status" = 'sent', "delivery" = 'template'`);
+  });
+
+  it("markNotificationSent only writes while the notification is pending", async () => {
+    mocks.execute.mockResolvedValueOnce({ rows: [] });
+    await markNotificationSent({ id: "n1", delivery: "service", providerMessageId: "w" });
+    expect(render(mocks.execute.mock.calls[0][0]).sql).toContain(`"status" = 'pending'`);
+  });
+
+  it("findRetryableNotification looks for the newest recent pending or failed row of a brand", async () => {
+    mocks.execute.mockResolvedValueOnce({ rows: [rawRow({ kind: "post_published" })] });
+    const found = await findRetryableNotification("b1", "post_published", 3_600_000);
+    expect(found?.id).toBe("n1");
+    const { sql, params } = render(mocks.execute.mock.calls[0][0]);
+    expect(sql).toContain(`"status" in ('pending', 'failed')`);
+    expect(sql).toContain(`order by "created_at" desc`);
+    expect(params).toEqual(expect.arrayContaining(["b1", "post_published"]));
   });
 });

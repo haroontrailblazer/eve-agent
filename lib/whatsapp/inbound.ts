@@ -78,6 +78,18 @@ const REAL_DEPS: InboundDeps = {
   now: () => new Date(),
 };
 
+const VOICE_TIMEOUT_MS = 30_000;
+
+// fetchData takes no signal, so a hung download is cut off by racing it.
+function withSignal<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(new Error("The voice note download timed out."));
+    if (signal.aborted) return abort();
+    signal.addEventListener("abort", abort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
 export function toInboundMessage(message: {
   readonly id: string;
   readonly text: string;
@@ -186,7 +198,9 @@ export async function planInbound(message: InboundMessage, overrides: Partial<In
   if (audio) {
     try {
       if (!audio.fetchData) throw new Error("The voice note has no data.");
-      const transcript = await deps.transcribe(new Uint8Array(await audio.fetchData()));
+      const download = AbortSignal.timeout(VOICE_TIMEOUT_MS);
+      const data = await withSignal(audio.fetchData(), download);
+      const transcript = await deps.transcribe(new Uint8Array(data), AbortSignal.timeout(VOICE_TIMEOUT_MS));
       text = VOICE_PLACEHOLDERS.has(text) ? transcript : `${text}\n${transcript}`;
     } catch (error) {
       console.warn("whatsapp: voice note transcription failed", error instanceof Error ? error.message : error);
