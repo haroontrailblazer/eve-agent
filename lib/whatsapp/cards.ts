@@ -7,16 +7,28 @@ import { draftMeta } from "@/lib/studio/view-model";
 import { recipientFields, textMessage, type WhatsAppOutbound } from "@/lib/whatsapp/cloud-api";
 
 export type HarpyAction =
-  | { readonly verb: "approve" | "skip" | "edit"; readonly draftId: string; readonly revision: number }
-  | { readonly verb: "review"; readonly ideaId: string };
+  | { readonly verb: "approve" | "skip" | "edit" | "retry"; readonly draftId: string; readonly revision: number }
+  | { readonly verb: "review"; readonly ideaId: string }
+  | { readonly verb: "open"; readonly draftId: string }
+  | { readonly verb: "posted"; readonly notificationId: string }
+  | { readonly verb: "channels" };
 
 const ACTION_ID_MAX = 256;
-const DRAFT_VERBS: ReadonlySet<string> = new Set(["approve", "skip", "edit"]);
+const DRAFT_VERBS: ReadonlySet<string> = new Set(["approve", "skip", "edit", "retry"]);
 
 export function harpyActionId(action: HarpyAction): string {
-  return action.verb === "review"
-    ? `harpy:review:${action.ideaId}`
-    : `harpy:${action.verb}:${action.draftId}:${action.revision}`;
+  switch (action.verb) {
+    case "review":
+      return `harpy:review:${action.ideaId}`;
+    case "open":
+      return `harpy:open:${action.draftId}`;
+    case "posted":
+      return `harpy:posted:${action.notificationId}`;
+    case "channels":
+      return "harpy:channels";
+    default:
+      return `harpy:${action.verb}:${action.draftId}:${action.revision}`;
+  }
 }
 
 export function parseHarpyActionId(raw: string): HarpyAction | null {
@@ -28,12 +40,20 @@ export function parseHarpyActionId(raw: string): HarpyAction | null {
     return ideaId ? { verb, ideaId } : null;
   }
 
+  if (verb === "open" || verb === "posted") {
+    const id = rest.join(":");
+    if (!id) return null;
+    return verb === "open" ? { verb, draftId: id } : { verb, notificationId: id };
+  }
+
+  if (verb === "channels") return rest.length === 0 ? { verb } : null;
+
   if (verb && DRAFT_VERBS.has(verb) && rest.length === 2) {
     const [draftId, revisionText] = rest as [string, string];
     if (!draftId || !/^\d+$/.test(revisionText)) return null;
     const revision = Number(revisionText);
     if (!Number.isSafeInteger(revision) || revision < 1) return null;
-    return { verb: verb as "approve" | "skip" | "edit", draftId, revision };
+    return { verb: verb as "approve" | "skip" | "edit" | "retry", draftId, revision };
   }
 
   return null;

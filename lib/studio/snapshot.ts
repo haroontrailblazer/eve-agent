@@ -56,7 +56,7 @@ export async function loadStudioSnapshot(brandId: string, viewerId: string): Pro
       .select({ draft })
       .from(draft)
       .innerJoin(idea, eq(draft.ideaId, idea.id))
-      .where(and(eq(draft.brandId, brandId), eq(draft.status, "approved"), ne(idea.sourceChannel, "eval")))
+      .where(and(eq(draft.brandId, brandId), inArray(draft.status, ["scheduled", "approved"]), ne(idea.sourceChannel, "eval")))
       .orderBy(sql`${draft.scheduledAt} asc nulls last`, asc(draft.approvedAt))
       .limit(UP_NEXT_LIMIT),
   ]);

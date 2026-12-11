@@ -225,6 +225,21 @@ describe("planInbound", () => {
     });
   });
 
+  it("says part of the thread is live when the edit target is partly posted (I1)", async () => {
+    const d = deps({
+      takePendingEdit: vi.fn().mockResolvedValue({ draftId: "d1", revision: 2, platform: "x" }),
+      requestRevision: vi
+        .fn()
+        .mockResolvedValue({ ok: false, reason: "partly_posted", draft: { id: "d1", status: "failed", revision: 2 } }),
+    });
+    const plan = await planInbound(message({ text: "shorter" }), d.as);
+    expect(plan).toEqual({
+      kind: "reply",
+      text: "Part of this thread is already live. Tap Retry to finish it, or Skip it.",
+      brandId: "b1",
+    });
+  });
+
   it("says a missing edit target is gone", async () => {
     const d = deps({
       takePendingEdit: vi.fn().mockResolvedValue({ draftId: "d1", revision: 2, platform: "x" }),

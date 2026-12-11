@@ -32,7 +32,7 @@ export function StudioRail({
         {upNext === null ? (
           <Skeleton className="h-10 w-full" />
         ) : upNext.length === 0 ? (
-          <CardDescription>Approved drafts show up here.</CardDescription>
+          <CardDescription>Scheduled posts show up here.</CardDescription>
         ) : (
           <div className="flex flex-col">
             {upNext.map((draft) => (

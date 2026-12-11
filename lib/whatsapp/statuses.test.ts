@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   findWaMessage: vi.fn(),
   findNotificationByProviderMessageId: vi.fn(),
   claimTemplateFallback: vi.fn(),
-  markNotificationSent: vi.fn(),
+  setNotificationProviderMessageId: vi.fn(),
   markNotificationFailed: vi.fn(),
   sendDraftsReadyTemplate: vi.fn(),
 }));
@@ -15,7 +15,7 @@ vi.mock("@/lib/notify/store", () => ({
   findWaMessage: mocks.findWaMessage,
   findNotificationByProviderMessageId: mocks.findNotificationByProviderMessageId,
   claimTemplateFallback: mocks.claimTemplateFallback,
-  markNotificationSent: mocks.markNotificationSent,
+  setNotificationProviderMessageId: mocks.setNotificationProviderMessageId,
   markNotificationFailed: mocks.markNotificationFailed,
 }));
 vi.mock("@/lib/whatsapp/deliver", () => ({ sendDraftsReadyTemplate: mocks.sendDraftsReadyTemplate }));
@@ -100,8 +100,8 @@ describe("handleStatuses", () => {
 
     expect(mocks.sendDraftsReadyTemplate).toHaveBeenCalledTimes(1);
     expect(mocks.sendDraftsReadyTemplate).toHaveBeenCalledWith(notification);
-    expect(mocks.markNotificationSent).toHaveBeenCalledTimes(1);
-    expect(mocks.markNotificationSent).toHaveBeenCalledWith({ id: "n1", delivery: "template", providerMessageId: "wamid.tpl" });
+    expect(mocks.setNotificationProviderMessageId).toHaveBeenCalledTimes(1);
+    expect(mocks.setNotificationProviderMessageId).toHaveBeenCalledWith("n1", "wamid.tpl");
   });
 
   it("marks the notification failed when the template send fails", async () => {
@@ -111,7 +111,7 @@ describe("handleStatuses", () => {
 
     await handleStatuses([failed131047]);
 
-    expect(mocks.markNotificationSent).not.toHaveBeenCalled();
+    expect(mocks.setNotificationProviderMessageId).not.toHaveBeenCalled();
     expect(mocks.markNotificationFailed).toHaveBeenCalledWith({ id: "n1", error: "nope" });
   });
 
@@ -123,7 +123,7 @@ describe("handleStatuses", () => {
     await handleStatuses([failed131047]);
 
     expect(mocks.markNotificationFailed).toHaveBeenCalledWith({ id: "n1", error: "db down" });
-    expect(mocks.markNotificationSent).not.toHaveBeenCalled();
+    expect(mocks.setNotificationProviderMessageId).not.toHaveBeenCalled();
   });
 
   it("fails the notification for a template wamid", async () => {
@@ -146,7 +146,7 @@ describe("handleStatuses", () => {
 
     expect(mocks.claimTemplateFallback).not.toHaveBeenCalled();
     expect(mocks.markNotificationFailed).not.toHaveBeenCalled();
-    expect(mocks.markNotificationSent).not.toHaveBeenCalled();
+    expect(mocks.setNotificationProviderMessageId).not.toHaveBeenCalled();
   });
 
   it("makes no store calls for sent, delivered and read", async () => {

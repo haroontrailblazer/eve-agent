@@ -38,6 +38,7 @@ describe("sendWhatsApp", () => {
     const [url, init] = vi.mocked(fetchMock).mock.calls[0]!;
     expect(url).toBe("https://graph.facebook.com/v25.0/PNID/messages");
     expect(init?.method).toBe("POST");
+    expect(init?.signal).toBeInstanceOf(AbortSignal);
     expect(init?.headers).toMatchObject({ Authorization: "Bearer TOKEN", "Content-Type": "application/json" });
     expect(JSON.parse(String(init?.body))).toEqual({
       messaging_product: "whatsapp",

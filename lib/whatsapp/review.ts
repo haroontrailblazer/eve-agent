@@ -8,7 +8,13 @@ import { getDraft, listDraftsForIdea } from "@/lib/drafts/store";
 import type { DraftState, SocialPlatform } from "@/lib/drafts/types";
 import { PLATFORMS } from "@/lib/platforms";
 import { getRedis } from "@/lib/redis";
-import { approveDraft, type ReviewFailure, reviewFailureMessage, skipDraft } from "@/lib/review";
+import { getBrandSettings } from "@/lib/db/brands";
+import { appUrl } from "@/lib/app-origin";
+import { getNotification } from "@/lib/notify/store";
+import { scheduleMessage } from "@/lib/publish/copy";
+import { approveAndSchedule, cancelPublish, retryDraft, type ScheduleOutcome } from "@/lib/publish/schedule";
+import { type ReviewFailure, type ReviewResult, reviewFailureMessage, skipDraft } from "@/lib/review";
+import { isValidTimeZone } from "@/lib/time-zone";
 import { type HarpyAction, parseHarpyActionId } from "@/lib/whatsapp/cards";
 import { sendWhatsApp, textMessage } from "@/lib/whatsapp/cloud-api";
 import { COPY } from "@/lib/whatsapp/copy";
@@ -64,7 +70,17 @@ export async function claimTap(tapId: string): Promise<boolean> {
 }
 
 async function reply(waId: string, body: string): Promise<void> {
-  await sendWhatsApp(textMessage(waId, body));
+  const result = await sendWhatsApp(textMessage(waId, body));
+  if (!result.ok) console.error("whatsapp reply failed", result.code);
+}
+
+// A tap whose work threw must run again when WhatsApp redelivers it.
+async function releaseTap(tapId: string): Promise<void> {
+  try {
+    await getRedis()?.del(`wa:tap:${tapId}`);
+  } catch {
+    // The claim expires on its own.
+  }
 }
 
 export type ReviewFailureReply =
@@ -84,6 +100,8 @@ export function reviewFailureReply(input: {
   const { reason, current, revision, tapTarget } = input;
   if (!current) return { kind: "reply", text: reviewFailureMessage("not_found"), card: null };
   if (tapTarget && current.revision === revision && current.status === tapTarget) return { kind: "silent" };
+  // Whatever its state, a partly posted thread can only be retried or skipped.
+  if (reason === "partly_posted") return { kind: "reply", text: reviewFailureMessage(reason), card: null };
 
   switch (current.status) {
     case "pending_review":
@@ -113,7 +131,41 @@ export async function handleHarpyAction(input: {
 }): Promise<void> {
   const { action, tapId, waId, brandId } = input;
   if (!(await claimTap(tapId))) return;
-  await touchWindow(waId);
+  try {
+    await touchWindow(waId);
+    await runAction({ action, waId, brandId });
+  } catch (error) {
+    await releaseTap(tapId);
+    throw error;
+  }
+}
+
+async function runAction(input: {
+  readonly action: HarpyAction;
+  readonly waId: string;
+  readonly brandId: string;
+}): Promise<void> {
+  const { action, waId, brandId } = input;
+
+  if (action.verb === "open") {
+    await reply(waId, `Open it in harpy: ${appUrl("/calendar")}`);
+    return;
+  }
+
+  if (action.verb === "channels") {
+    await reply(waId, `Open Channels: ${appUrl("/channels")}`);
+    return;
+  }
+
+  if (action.verb === "posted") {
+    const notification = await getNotification(action.notificationId);
+    if (!notification || notification.brandId !== brandId || notification.payload.kind !== "post_published") return;
+    await reply(
+      waId,
+      COPY.posted(notification.payload.drafts.map((item) => ({ label: PLATFORMS[item.platform].label, url: item.url }))),
+    );
+    return;
+  }
 
   if (action.verb === "review") {
     const drafts = (await listDraftsForIdea(brandId, action.ideaId)).filter((d) => d.status === "pending_review");
@@ -140,16 +192,30 @@ export async function handleHarpyAction(input: {
   }
 
   const target = { brandId, draftId, expectedRevision: revision, expectedStatus: "pending_review" } as const;
-  const result =
-    action.verb === "approve" ? await approveDraft({ ...target, via: "whatsapp" }) : await skipDraft(target);
+  let result: ReviewResult;
+  let schedule: ScheduleOutcome | null = null;
+  if (action.verb === "retry") {
+    ({ review: result, schedule } = await retryDraft({ brandId, draftId, expectedRevision: revision, now: new Date() }));
+  } else if (action.verb === "approve") {
+    ({ review: result, schedule } = await approveAndSchedule({ ...target, via: "whatsapp", now: new Date() }));
+  } else {
+    result = await skipDraft(target);
+    if (result.ok) await cancelPublish(draftId);
+  }
 
   if (result.ok) {
     const label = PLATFORMS[result.draft.platform].label;
-    await reply(waId, action.verb === "approve" ? COPY.approved(label) : COPY.skipped(label));
+    if (schedule) {
+      const settings = await getBrandSettings(brandId);
+      const timezone = settings && isValidTimeZone(settings.timezone) ? settings.timezone : "UTC";
+      await reply(waId, scheduleMessage(schedule, label, timezone));
+    } else if (action.verb === "skip") {
+      await reply(waId, COPY.skipped(label));
+    }
     return;
   }
 
-  const tapTarget = action.verb === "approve" ? "approved" : "skipped";
+  const tapTarget = action.verb === "approve" ? "approved" : action.verb === "skip" ? "skipped" : undefined;
   await replyFailure(
     brandId,
     waId,

@@ -4,13 +4,15 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { BrandAccessError, getBrandIdForUser } from "@/lib/brand-access";
 import { sendToWhatsAppMessage } from "@/lib/channels/view";
-import { setBrandTimezone } from "@/lib/db/brands";
+import { getBrandSettings, setBrandTimezone } from "@/lib/db/brands";
 import { findWhatsAppRecipient } from "@/lib/db/channel-identities";
 import { DRAFT_STATES, PIECE_KINDS, SOCIAL_PLATFORM_KEYS } from "@/lib/drafts/types";
 import { editTextToPlatformPosts } from "@/lib/drafts/thread-text";
 import { IDEA_MAX_CHARS, createIdea, getDraft, markIdeaRequested } from "@/lib/drafts/store";
+import { scheduleMessage } from "@/lib/publish/copy";
+import { approveAndSchedule, cancelPublish } from "@/lib/publish/schedule";
+import { PLATFORMS } from "@/lib/platforms";
 import {
-  approveDraft,
   requestRevision,
   restoreDraft,
   reviewFailureMessage,
@@ -26,7 +28,7 @@ import { notifyDraftsReady } from "@/lib/whatsapp/deliver";
 import type { StudioDraft } from "@/lib/studio/types";
 
 export type StudioActionResult =
-  | { readonly ok: true; readonly draft: StudioDraft }
+  | { readonly ok: true; readonly draft: StudioDraft; readonly message?: string }
   | { readonly ok: false; readonly message: string; readonly draft: StudioDraft | null };
 
 type Failure = { readonly ok: false; readonly message: string };
@@ -144,14 +146,25 @@ export async function approveDraftAction(input: {
   const parsed = guardedInput.safeParse(input);
   if (!parsed.success) return { ...invalid(parsed.error), draft: null };
 
-  const result = await approveDraft({
+  const { review, schedule } = await approveAndSchedule({
     brandId: ctx.brandId,
     draftId: parsed.data.draftId,
     expectedRevision: parsed.data.expectedRevision,
     expectedStatus: parsed.data.expectedStatus,
     via: "web",
+    now: new Date(),
   });
-  return toResult(ctx.brandId, result);
+  if (!review.ok || !schedule) return toResult(ctx.brandId, review);
+
+  // Scheduling moved the draft on, so show its latest state with the outcome.
+  const latest = (await getDraft(ctx.brandId, review.draft.id)) ?? review.draft;
+  const settings = await getBrandSettings(ctx.brandId);
+  const timezone = settings && isValidTimeZone(settings.timezone) ? settings.timezone : "UTC";
+  return {
+    ok: true,
+    draft: await toStudioDraft(ctx.brandId, latest),
+    message: scheduleMessage(schedule, PLATFORMS[latest.platform].label, timezone),
+  };
 }
 
 export async function skipDraftAction(input: {
@@ -171,6 +184,7 @@ export async function skipDraftAction(input: {
     expectedRevision: parsed.data.expectedRevision,
     expectedStatus: parsed.data.expectedStatus,
   });
+  if (result.ok) await cancelPublish(result.draft.id);
   return toResult(ctx.brandId, result);
 }
 
@@ -212,6 +226,7 @@ export async function saveDraftEditAction(input: {
     posts,
     userId: ctx.viewer.id,
   });
+  if (result.ok) await cancelPublish(result.draft.id);
   return toResult(ctx.brandId, result);
 }
 

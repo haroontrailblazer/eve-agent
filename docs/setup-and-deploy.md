@@ -38,6 +38,10 @@ The commands below use `vercel`. If you do not have a global install, replace `v
 | `HARPY_WHATSAPP_ALLOWED_NUMBERS` | for WhatsApp | Your number(s), digits only, comma-separated. These link on first contact. |
 | `HARPY_WHATSAPP_NUMBER` | for WhatsApp | The number people message, digits only. Builds the wa.me link on Channels. |
 | `REDIS_URL` | for WhatsApp | A `rediss://` TCP URL for the Chat SDK state. Without it the state is kept in memory. |
+| `X_CLIENT_ID`, `X_CLIENT_SECRET` | for X | OAuth 2.0 confidential client. Both must be set or X shows "Not set up yet". |
+| `THREADS_APP_ID`, `THREADS_APP_SECRET` | for Threads | The Threads app. Both must be set. |
+| `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | for LinkedIn | The LinkedIn app. Both must be set. |
+| `QSTASH_URL`, `QSTASH_TOKEN`, `QSTASH_CURRENT_SIGNING_KEY`, `QSTASH_NEXT_SIGNING_KEY` | for publishing | QStash wakes the job queue. Without them nothing publishes on its own. |
 
 `.env.example` lists the harpy variables with a one-line comment each.
 
@@ -365,7 +369,7 @@ Stage 2 adds Studio, drafting from Studio and from chat, the writer subagent, an
 
 ### Deploy notes
 
-- Migration `0010_studio_drafts` only adds tables (`idea`, `draft`, `draft_revision`, `content_piece`, `voice_guide`, `voice_example`, `voice_preference`). Nothing existing is altered, so the owner can run it before merging with `! pnpm db:migrate:production` (the `!` runs it from the Claude Code prompt; in a terminal, type `pnpm db:migrate:production`). Ask before any deploy or merge.
+- Migration `0010_studio_drafts` only adds tables (`idea`, `draft`, `draft_revision`, `content_piece`, `voice_guide`, `voice_example`, `voice_preference`). Nothing existing is altered, so the owner can run it before merging with `! pnpm db:migrate:production` (the `!` runs it from the Claude Code prompt; in a terminal, type `pnpm db:migrate:production`).
 - Draft images need a **public** Vercel Blob store connected to the project (`BLOB_READ_WRITE_TOKEN`). Without it drafts still save, without images.
 - Drafting adds no schedule, so it fits Vercel Hobby. The writer runs in its own sessions, which keeps each step well under 300 seconds. Limits are 20 drafting runs and 40 revisions an hour per brand, plus the existing 50 generated images a day.
 - The writer uses `anthropic/claude-opus-5.5` with reasoning `"high"`. The main agent is unchanged.
@@ -407,7 +411,7 @@ Stage 3 adds WhatsApp as a second way to talk to harpy: text, voice notes and ph
 ### Deploy notes
 
 - New env vars: `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_BUSINESS_ACCOUNT_ID`, `HARPY_WHATSAPP_ALLOWED_NUMBERS` and `HARPY_WHATSAPP_NUMBER`. See the table at the top of this guide and the runbook. WhatsApp turns on only when the first four of those are set.
-- Migration `0011_whatsapp` only adds two tables. Nothing existing is altered, so the owner can run it before merging with `! pnpm db:migrate:production` (the `!` runs it from the Claude Code prompt; in a terminal, type `pnpm db:migrate:production`). Ask before any deploy or merge.
+- Migration `0011_whatsapp` only adds two tables. Nothing existing is altered, so the owner can run it before merging with `! pnpm db:migrate:production` (the `!` runs it from the Claude Code prompt; in a terminal, type `pnpm db:migrate:production`).
 - `REDIS_URL` must be a `rediss://` TCP URL. The Upstash REST variables are not enough for the Chat SDK state.
 - The webhook is `https://eve-harpy.vercel.app/eve/v1/whatsapp`. Preview deployments can't receive it, and a tunnel is for a separate Meta test app only.
 - WhatsApp adds no schedule, so it fits Vercel Hobby. Webhook handlers only transcribe and send; drafting runs in the eve session.
@@ -429,6 +433,35 @@ Tick an item only when you observe it.
 10. On the Channels page, choose Link Slack, then DM harpy in Slack `LINK <code>`. Then ask in Slack "draft a LinkedIn post about our hiring mistakes". It appears in Studio as "via Slack", and your Brand voice preferences apply.
 11. Send `/new`. You get "Started a new conversation." If nothing comes back, `/new` doesn't work on this eve version. Tell the builder, who removes the command. (It relies on a route wrapper that has not been run against a live eve session yet.)
 12. After the deploy, open the Channels page and look at the Messaging section (WhatsApp and Slack cards), then open Studio and look at the "Send to WhatsApp" button on an idea. Neither has been seen rendering yet, because the dev server can't run locally. Tell the builder if either looks wrong.
+
+## Stage 4: Publishing
+
+Stage 4 adds publishing to X, Threads and LinkedIn. Approving a draft now schedules it: it goes on the Calendar at its proposed time (or now, if that time has passed), and a job queue posts it at that time. A draft whose account isn't connected waits under "Waiting for an account" and is scheduled when you connect it. harpy tells you on WhatsApp when a post is live, when it fails (with a Retry button) and when a connection needs you. Follow the [social setup runbook](social-setup.md) for each app and for QStash.
+
+### Deploy notes
+
+- New env vars: the X, Threads, LinkedIn and `QSTASH_*` variables in the table at the top of this guide. A platform without its pair shows "Not set up yet".
+- Migration `0012_publishing` only adds tables and one column. Nothing existing is altered, so the owner can run it before merging with `! pnpm db:migrate:production` (the `!` runs it from the Claude Code prompt; in a terminal, type `pnpm db:migrate:production`).
+- Drafts approved before stage 4 are not posted automatically unless they are recent. When you connect an account, harpy schedules an approved draft only if it was approved in the last 7 days and either was approved in the last day or its time is less than a day past. The rest stay in the Calendar under "Waiting for an account" until you open each one and Reschedule or Skip it.
+- Order: run the migration, then merge and deploy, then set the env vars and redeploy, then run `pnpm jobs:setup` once. It creates the `harpy-heartbeat` QStash schedule (every 5 minutes, about 288 messages a day, inside the free 1,000).
+- Connecting an account needs Redis for the `social:oauth:<state>` key (10 minutes). Production already has Redis.
+- The tick at `/jobs/tick` runs for up to 240 seconds. In the Vercel project settings, under Functions, confirm the max duration is 300 seconds (the Fluid compute default on Hobby).
+- A brand publishes at most 25 posts in a rolling 24 hours. A failed publish retries after 1, 5 and 15 minutes before it gives up and tells you.
+- Add no eve `defineSchedule` files. QStash is the clock, so this fits Vercel Hobby.
+
+### Stage 4 owner checklist
+
+Tick an item only when you observe it.
+
+1. On Channels, connect X, Threads and LinkedIn.
+2. Test X first. Approve a two-part X thread drafted for "now" and confirm both parts post as a chain. This checks the self-reply rule, which has not been confirmed yet.
+3. Approve a Threads draft with an image. Confirm it posts with the image.
+4. Approve a LinkedIn draft for 10 minutes ahead. Confirm it posts within a minute of that time.
+5. Disconnect X while an X post is scheduled. Confirm the post moves to "Waiting for an account". Reconnect X and confirm it is scheduled again.
+6. Force a failure, for example approve an X post longer than 280 characters on an account without Premium. Confirm the WhatsApp failure message arrives, then tap Retry.
+7. Open the Calendar. Check the week and list views, and reschedule a post.
+8. Around day 50 after connecting LinkedIn, confirm the morning WhatsApp reconnect reminder arrives.
+9. In the Vercel project settings, confirm the function max duration is 300 seconds.
 
 ## Troubleshooting
 

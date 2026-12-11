@@ -62,7 +62,7 @@ export async function markNotificationSent(input: {
 }): Promise<void> {
   await db.execute(sql`
 update "notification" set "status" = 'sent', "delivery" = ${input.delivery}, "provider_message_id" = ${input.providerMessageId}, "attempts" = "attempts" + 1, "updated_at" = now()
-where "id" = ${input.id}`);
+where "id" = ${input.id} and "status" = 'pending'`);
 }
 
 export async function markNotificationFailed(input: { readonly id: string; readonly error: string }): Promise<void> {
@@ -71,12 +71,12 @@ update "notification" set "status" = 'failed', "last_error" = ${input.error}, "a
 where "id" = ${input.id}`);
 }
 
-// Only the caller that flips a sent service message to the template wins, so a
-// retried status webhook can't send the template twice.
+// Only the caller that flips a sent service message (or a pending one) to the
+// template wins, so a retried status webhook can't send the template twice.
 export async function claimTemplateFallback(id: string): Promise<NotificationRecord | null> {
   const result = await db.execute(sql`
-update "notification" set "delivery" = 'template', "attempts" = "attempts" + 1, "updated_at" = now()
-where "id" = ${id} and "status" = 'sent' and "delivery" = 'service'
+update "notification" set "status" = 'sent', "delivery" = 'template', "attempts" = "attempts" + 1, "updated_at" = now()
+where "id" = ${id} and (("status" = 'sent' and "delivery" = 'service') or "status" = 'pending')
 returning *`);
   const row = result.rows[0];
   return row ? toNotification(row) : null;
@@ -89,6 +89,29 @@ export async function claimFailedNotification(id: string): Promise<NotificationR
 update "notification" set "status" = 'pending', "updated_at" = now()
 where "id" = ${id} and "status" = 'failed'
 returning *`);
+  const row = result.rows[0];
+  return row ? toNotification(row) : null;
+}
+
+// The status webhook's template send happens after claimTemplateFallback has
+// already marked the row sent, so its wamid is recorded separately.
+export async function setNotificationProviderMessageId(id: string, wamid: string): Promise<void> {
+  await db.execute(sql`
+update "notification" set "provider_message_id" = ${wamid}, "updated_at" = now() where "id" = ${id}`);
+}
+
+// A brand's newest notification of a kind that never finished sending and is
+// recent enough to still be worth sending.
+export async function findRetryableNotification(
+  brandId: string,
+  kind: NotificationKind,
+  maxAgeMs: number,
+): Promise<NotificationRecord | null> {
+  const result = await db.execute(sql`
+select * from "notification"
+where "brand_id" = ${brandId} and "kind" = ${kind} and "status" in ('pending', 'failed')
+and "created_at" > now() - (${maxAgeMs} * interval '1 millisecond')
+order by "created_at" desc limit 1`);
   const row = result.rows[0];
   return row ? toNotification(row) : null;
 }

@@ -27,6 +27,8 @@ export type DraftRecord = {
   readonly notes: string;
   readonly revisionRequestedAt: string | null;
   readonly externalUrl: string | null;
+  readonly publishedAt: string | null;
+  readonly error: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
 };
@@ -100,6 +102,8 @@ export function toDraftRecord(row: Draft): DraftRecord {
     notes: row.notes,
     revisionRequestedAt: isoOrNull(row.revisionRequestedAt),
     externalUrl: row.externalUrl,
+    publishedAt: isoOrNull(row.publishedAt),
+    error: row.error,
     createdAt: iso(row.createdAt),
     updatedAt: iso(row.updatedAt),
   };
@@ -145,6 +149,7 @@ export function rawDraftRow(row: Record<string, unknown>): Draft {
     error: strOrNull(row.error),
     notes: String(row.notes ?? ""),
     revisionRequestedAt: toDateOrNull(row.revision_requested_at),
+    publishNotifiedAt: toDateOrNull(row.publish_notified_at),
     createdAt: toDate(row.created_at),
     updatedAt: toDate(row.updated_at),
   };

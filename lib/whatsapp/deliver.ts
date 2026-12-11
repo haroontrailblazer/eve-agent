@@ -89,6 +89,7 @@ export type NotifyResult =
     };
 
 export async function sendDraftsReadyTemplate(notification: NotificationRecord): Promise<WhatsAppSendResult> {
+  if (notification.payload.kind !== "drafts_ready") throw new Error("Not a drafts_ready notification.");
   const { ideaId, drafts } = notification.payload;
   const idea = await getIdea(notification.brandId, ideaId);
 

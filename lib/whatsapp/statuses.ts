@@ -4,7 +4,7 @@ import {
   findNotificationByProviderMessageId,
   findWaMessage,
   markNotificationFailed,
-  markNotificationSent,
+  setNotificationProviderMessageId,
 } from "@/lib/notify/store";
 import { WINDOW_CLOSED_CODE } from "@/lib/whatsapp/cloud-api";
 import { sendDraftsReadyTemplate } from "@/lib/whatsapp/deliver";
@@ -79,7 +79,7 @@ async function sendTemplateFallback(notificationId: string): Promise<void> {
     await markNotificationFailed({ id: notification.id, error: template.message });
     return;
   }
-  await markNotificationSent({ id: notification.id, delivery: "template", providerMessageId: template.wamid });
+  await setNotificationProviderMessageId(notification.id, template.wamid);
 }
 
 export async function handleStatuses(statuses: readonly WhatsAppStatus[]): Promise<void> {

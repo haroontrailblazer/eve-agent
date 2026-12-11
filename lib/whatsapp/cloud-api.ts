@@ -50,6 +50,7 @@ export async function sendWhatsApp(
     const response = await doFetch(url, {
       method: "POST",
       headers: { Authorization: `Bearer ${config.accessToken}`, "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(20_000),
       body: JSON.stringify({ messaging_product: "whatsapp", recipient_type: "individual", ...message }),
     });
     const payload = (await response.json().catch(() => null)) as {
