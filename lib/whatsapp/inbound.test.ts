@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { DraftRecord } from "@/lib/drafts/records";
+import { CAP_COPY } from "@/lib/caps/limits";
 import { failureFor } from "@/lib/review";
 import { COPY } from "@/lib/whatsapp/copy";
 import {
@@ -11,7 +12,11 @@ import {
   WHATSAPP_INBOUND_PER_10_MIN,
 } from "@/lib/whatsapp/inbound";
 
-const AUTH = { attributes: { brandId: "b1", channel: "whatsapp", waId: "w1" } } as never;
+const AUTH = {
+  principalId: "u1",
+  attributes: { brandId: "b1", channel: "whatsapp", email: "a@example.com", waId: "w1" },
+} as never;
+const REFUSED = (message: string) => ({ ok: false, message, retryAfter: 60 });
 const VOICE_CONTEXT = "The owner sent this as a voice note. The text is its transcript.";
 
 function message(overrides: Partial<InboundMessage> = {}): InboundMessage {
@@ -40,6 +45,8 @@ function deps(overrides: Record<string, unknown> = {}) {
     requestRevision: vi.fn().mockResolvedValue({ ok: true, draft: {} }),
     getDraft: vi.fn().mockResolvedValue(null),
     transcribe: vi.fn().mockResolvedValue("hello there"),
+    spendCap: vi.fn().mockResolvedValue({ ok: true }),
+    peekCap: vi.fn().mockResolvedValue({ ok: true }),
     send: vi.fn().mockResolvedValue({ ok: true, wamid: "x" }),
     sendReviewCards: vi.fn().mockResolvedValue({}),
     now: () => new Date("2026-10-25T10:00:00.000Z"),
@@ -270,6 +277,47 @@ describe("planInbound", () => {
     const plan = await planInbound(message({ text: "punchier", quotedWamid: "wamid.q" }), d.as);
     expect(d.requestRevision).not.toHaveBeenCalled();
     expect(plan).toMatchObject({ kind: "turn", context: [] });
+  });
+
+  it("a refused cloud turn replies with CAP_COPY.cloudTurns and starts no turn", async () => {
+    const d = deps({ spendCap: vi.fn().mockResolvedValue(REFUSED(CAP_COPY.cloudTurns)) });
+    expect(await planInbound(message(), d.as)).toEqual({ kind: "reply", text: CAP_COPY.cloudTurns });
+  });
+
+  it("a voice note at the voice cap replies with CAP_COPY.voiceNotes and is not transcribed", async () => {
+    const d = deps({
+      spendCap: vi.fn(async (kind: string) => (kind === "voiceNotes" ? REFUSED(CAP_COPY.voiceNotes) : { ok: true })),
+    });
+    const plan = await planInbound(message({ text: "[Audio message]", attachments: [voice] }), d.as);
+    expect(plan).toEqual({ kind: "reply", text: CAP_COPY.voiceNotes });
+    expect(d.transcribe).not.toHaveBeenCalled();
+  });
+
+  it("a voice note when the cloud cap is reached replies with the cloud copy before spending a voice note", async () => {
+    const d = deps({
+      peekCap: vi.fn(async (kind: string) => (kind === "cloudTurns" ? REFUSED(CAP_COPY.cloudTurns) : { ok: true })),
+    });
+    const plan = await planInbound(message({ text: "[Audio message]", attachments: [voice] }), d.as);
+    expect(plan).toEqual({ kind: "reply", text: CAP_COPY.cloudTurns });
+    expect(d.peekCap).toHaveBeenCalledWith("cloudTurns", AUTH);
+    expect(d.spendCap).not.toHaveBeenCalledWith("voiceNotes", expect.anything());
+    expect(d.transcribe).not.toHaveBeenCalled();
+  });
+
+  it("the cloud turn is spent before an edit reply marks a draft", async () => {
+    const d = deps({
+      takePendingEdit: vi.fn().mockResolvedValue({ draftId: "d1", revision: 2, platform: "x" }),
+      spendCap: vi.fn().mockResolvedValue(REFUSED(CAP_COPY.cloudTurns)),
+    });
+    const plan = await planInbound(message({ text: "shorter" }), d.as);
+    expect(plan).toEqual({ kind: "reply", text: CAP_COPY.cloudTurns });
+    expect(d.requestRevision).not.toHaveBeenCalled();
+  });
+
+  it("spendCap receives the channel auth", async () => {
+    const d = deps();
+    await planInbound(message(), d.as);
+    expect(d.spendCap).toHaveBeenCalledWith("cloudTurns", AUTH);
   });
 });
 

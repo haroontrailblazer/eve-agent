@@ -10,6 +10,11 @@ vi.mock("@/lib/link-codes", async (importOriginal) => ({
   redeemLinkCode: (...args: unknown[]) => redeemLinkCode(...args),
 }));
 
+vi.mock("@/lib/caps/daily", () => ({
+  spendDailyCap: vi.fn().mockResolvedValue({ ok: true }),
+  peekDailyCap: vi.fn().mockResolvedValue({ ok: true }),
+}));
+
 const findSlackThreadBrand = vi.fn();
 const claimSlackThread = vi.fn();
 vi.mock("@/lib/db/slack-threads", () => ({
@@ -23,6 +28,7 @@ vi.mock("@/lib/db/brands", () => ({
   findUserIdByEmail: (...args: unknown[]) => findUserIdByEmail(...args),
 }));
 
+import { CAP_COPY } from "@/lib/caps/limits";
 import {
   decideSlackInbound,
   resolveSlackAuth,
@@ -108,6 +114,32 @@ describe("decideSlackInbound", () => {
     resolveChannelAuth.mockResolvedValue(linkedAuth);
 
     await expect(decideSlackInbound(base)).resolves.toEqual({ auth: linkedAuth, kind: "turn" });
+  });
+
+  it("a refused cloud turn returns a reply with CAP_COPY.cloudTurns", async () => {
+    resolveChannelAuth.mockResolvedValue(linkedAuth);
+    const spendCloudTurn = vi.fn().mockResolvedValue({ ok: false, message: CAP_COPY.cloudTurns, retryAfter: 60 });
+
+    await expect(decideSlackInbound({ ...base, spendCloudTurn })).resolves.toEqual({
+      kind: "reply",
+      text: CAP_COPY.cloudTurns,
+    });
+    expect(spendCloudTurn).toHaveBeenCalledWith(linkedAuth);
+  });
+
+  it("spendCloudTurn is not called for drop or other-brand replies", async () => {
+    const spendCloudTurn = vi.fn().mockResolvedValue({ ok: true });
+
+    resolveChannelAuth.mockResolvedValue(null);
+    await decideSlackInbound({ ...base, isDirect: false, spendCloudTurn });
+    await decideSlackInbound({ ...base, spendCloudTurn });
+
+    resolveChannelAuth.mockResolvedValue(linkedAuth);
+    findSlackThreadBrand.mockResolvedValue("b-owner");
+    await decideSlackInbound({ ...mention, spendCloudTurn });
+    await decideSlackInbound({ ...plain, spendCloudTurn });
+
+    expect(spendCloudTurn).not.toHaveBeenCalled();
   });
 
   it("hints to an unlinked DM or mention", async () => {
