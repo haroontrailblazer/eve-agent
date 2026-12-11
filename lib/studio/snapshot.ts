@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { isOwnerEmail } from "@/lib/allowlist";
 import { getBrandSettings } from "@/lib/db/brands";
 import { findWhatsAppRecipient } from "@/lib/db/channel-identities";
 import { db } from "@/lib/db/client";
@@ -10,6 +11,7 @@ import {
   toIdeaRecord,
 } from "@/lib/drafts/records";
 import { SOCIAL_PLATFORM_KEYS } from "@/lib/drafts/types";
+import type { Viewer } from "@/lib/chat/types";
 import type { StudioDraft, StudioSnapshot } from "@/lib/studio/types";
 import { isWhatsAppConfigured } from "@/lib/whatsapp/config";
 
@@ -42,10 +44,13 @@ function platformRank(platform: string): number {
 }
 
 // whatsappLinked is one lookup for the whole snapshot, not one per idea.
-export async function loadStudioSnapshot(brandId: string, viewerId: string): Promise<StudioSnapshot> {
+export async function loadStudioSnapshot(
+  brandId: string,
+  viewer: Pick<Viewer, "id" | "email">,
+): Promise<StudioSnapshot> {
   const [settings, whatsappRecipient, ideaRows, upNextRows] = await Promise.all([
     getBrandSettings(brandId),
-    isWhatsAppConfigured() ? findWhatsAppRecipient(brandId, viewerId) : Promise.resolve(null),
+    isWhatsAppConfigured() ? findWhatsAppRecipient(brandId, viewer.id) : Promise.resolve(null),
     db
       .select()
       .from(idea)
@@ -92,6 +97,7 @@ export async function loadStudioSnapshot(brandId: string, viewerId: string): Pro
     timezone: settings?.timezone ?? "UTC",
     now: new Date().toISOString(),
     whatsappLinked: whatsappRecipient !== null,
+    isOwner: isOwnerEmail(viewer.email),
     ideas: ideaRows.map((row) => {
       const record = toIdeaRecord(row);
       return {

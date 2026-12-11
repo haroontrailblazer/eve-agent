@@ -13,4 +13,6 @@ export type StudioSnapshot = {
   readonly upNext: readonly StudioDraft[];
   // WhatsApp is configured and the viewer has a linked number.
   readonly whatsappLinked: boolean;
+  // The viewer is harpy's owner, whose Studio writer defaults to harpy cloud.
+  readonly isOwner: boolean;
 };

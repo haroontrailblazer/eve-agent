@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { useId, useState, type KeyboardEvent } from "react";
 import { checkCloudTurnAction, requestDraftRevisionAction, saveDraftEditAction } from "@/app/actions/studio";
 import { showRequestError } from "@/components/harpy/show-request-error";
@@ -8,21 +9,25 @@ import { PLATFORM_LIMITS } from "@/lib/drafts/lint";
 import { postsToEditText } from "@/lib/drafts/thread-text";
 import { startHarpyRun } from "@/lib/studio/start-run";
 import type { StudioDraft } from "@/lib/studio/types";
+import { LOCAL_WRITER_SETUP_HREF, LOCAL_WRITER_SETUP_LABEL, type LocalWriter } from "./use-local-writer";
 import { STUDIO_ACTION_FAILED_MESSAGE } from "./use-studio-snapshot";
 
 const REVISION_START_FAILED_MESSAGE = "harpy couldn't start the change. Try again in a moment.";
 const INSTRUCTION_MAX_CHARS = 2000;
 
 // Edits a draft in place of its text. Save stores the text as a new revision;
-// Ask harpy hands an instruction to harpy, which rewrites the draft. Both are
+// Ask harpy hands an instruction to harpy, which rewrites the draft on the
+// writer the Studio switch shows (harpy cloud, or this computer). Both are
 // guarded by the revision the editor opened on, so they never overwrite a
 // version the owner has not seen. Cancel or Escape closes it unsaved.
 export function DraftEditor({
   draft,
+  localWriter,
   onClose,
   refresh,
 }: {
   readonly draft: StudioDraft;
+  readonly localWriter: LocalWriter;
   readonly onClose: () => void;
   readonly refresh: () => Promise<void>;
 }) {
@@ -32,6 +37,8 @@ export function DraftEditor({
   const [pending, setPending] = useState(false);
   const instructionId = useId();
   const isThread = PLATFORM_LIMITS[draft.platform].maxParts > 1;
+  const { mode } = localWriter;
+  const revisingHere = localWriter.revisions[draft.id] !== undefined;
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key === "Escape") {
@@ -69,39 +76,13 @@ export function DraftEditor({
 
   async function ask() {
     const change = instruction.trim();
-    if (pending || change === "") return;
+    if (pending || change === "" || revisingHere) return;
+    if (mode !== "cloud" && mode !== "local") return;
     setPending(true);
     let close = false;
 
     try {
-      const cap = await checkCloudTurnAction();
-
-      if (!cap.allowed) {
-        showRequestError(cap.message);
-        return;
-      }
-
-      const result = await requestDraftRevisionAction({
-        draftId: draft.id,
-        expectedRevision: baseRevision,
-        instruction: change,
-      });
-
-      // Either way the editor closes. A refusal means the draft changed or is
-      // gone, so the card shows the latest version, as Save does on a conflict.
-      close = true;
-
-      if (!result.ok) {
-        showRequestError(result.message);
-      } else {
-        // The draft is marked as being revised; if the run fails to start,
-        // the card stops showing it as refining after 10 minutes.
-        try {
-          await startHarpyRun(result.message);
-        } catch {
-          showRequestError(REVISION_START_FAILED_MESSAGE);
-        }
-      }
+      close = mode === "local" ? await askLocal(change) : await askCloud(change);
     } catch {
       showRequestError(STUDIO_ACTION_FAILED_MESSAGE);
     } finally {
@@ -110,6 +91,53 @@ export function DraftEditor({
     }
 
     if (close) onClose();
+  }
+
+  // Whether the editor should close.
+  async function askCloud(change: string): Promise<boolean> {
+    const cap = await checkCloudTurnAction();
+
+    if (!cap.allowed) {
+      localWriter.showCloudRefusal(cap);
+      return false;
+    }
+
+    const result = await requestDraftRevisionAction({
+      draftId: draft.id,
+      expectedRevision: baseRevision,
+      instruction: change,
+    });
+
+    // Either way the editor closes. A refusal means the draft changed or is
+    // gone, so the card shows the latest version, as Save does on a conflict.
+    if (!result.ok) {
+      showRequestError(result.message);
+    } else {
+      // The draft is marked as being revised; if the run fails to start,
+      // the card stops showing it as refining after 10 minutes.
+      try {
+        await startHarpyRun(result.message);
+      } catch {
+        showRequestError(REVISION_START_FAILED_MESSAGE);
+      }
+    }
+
+    return true;
+  }
+
+  // Whether the editor should close. The revision is prepared and submitted
+  // with the revision the editor opened on; a failure shows once its run ends.
+  async function askLocal(change: string): Promise<boolean> {
+    const result = await localWriter.reviseDraft({
+      draftId: draft.id,
+      expectedRevision: baseRevision,
+      instruction: change,
+    });
+
+    // Either way the editor closes, as on harpy cloud: the card shows the
+    // change's progress, or the latest version after a refusal.
+    if (!result.ok) showRequestError(result.message);
+    return true;
   }
 
   return (
@@ -154,9 +182,20 @@ export function DraftEditor({
             readOnly={pending}
             value={instruction}
           />
-          <Button disabled={pending || instruction.trim() === ""} size="sm" type="submit" variant="outline">
-            Ask harpy
-          </Button>
+          {mode === "setup" ? (
+            <Button asChild size="sm" variant="outline">
+              <Link href={LOCAL_WRITER_SETUP_HREF}>{LOCAL_WRITER_SETUP_LABEL}</Link>
+            </Button>
+          ) : (
+            <Button
+              disabled={pending || instruction.trim() === "" || mode === "loading" || revisingHere}
+              size="sm"
+              type="submit"
+              variant="outline"
+            >
+              Ask harpy
+            </Button>
+          )}
         </div>
       </form>
     </div>

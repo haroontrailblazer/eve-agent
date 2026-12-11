@@ -99,7 +99,10 @@ async function toResult(brandId: string, result: ReviewResult): Promise<StudioAc
 }
 
 // A courtesy check before a Studio cloud run. eve auth spends the cap when the run's message arrives.
-export async function checkCloudTurnAction(): Promise<{ allowed: true } | { allowed: false; message: string }> {
+// A cap refusal carries eve auth's code, so Studio can point to the local writer.
+export async function checkCloudTurnAction(): Promise<
+  { allowed: true } | { allowed: false; message: string; code?: "daily_cap" }
+> {
   const ctx = await context();
   if (!ctx.ok) return { allowed: false, message: ctx.message };
 
@@ -110,7 +113,7 @@ export async function checkCloudTurnAction(): Promise<{ allowed: true } | { allo
     email: ctx.viewer.email,
   });
 
-  return daily.ok ? { allowed: true } : { allowed: false, message: CAP_COPY.cloudTurns };
+  return daily.ok ? { allowed: true } : { allowed: false, message: CAP_COPY.cloudTurns, code: "daily_cap" };
 }
 
 export async function createIdeaAction(input: {
