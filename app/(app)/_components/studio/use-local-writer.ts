@@ -1,5 +1,5 @@
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   abandonLocalRevisionAction,
@@ -11,7 +11,13 @@ import {
 import { showRequestError } from "@/components/harpy/show-request-error";
 import { chatLocal, checkLocalWriter, type LocalWriterStatus } from "@/lib/local-writer/ollama";
 import { readPrefs, writePrefs, type LocalWriterPrefs } from "@/lib/local-writer/prefs";
-import { runLocalJobs, type LocalJobState } from "@/lib/local-writer/run";
+import {
+  localRunsReducer,
+  NO_LOCAL_RUNS,
+  reviseLocally,
+  runIdeaLocally,
+  type LocalRevisionRun,
+} from "@/lib/studio/local-runs";
 import {
   resolveWriter,
   writerMode,
@@ -24,8 +30,6 @@ import { STUDIO_ACTION_FAILED_MESSAGE } from "./use-studio-snapshot";
 export const LOCAL_WRITER_SETUP_HREF = "/settings#local-writer";
 export const LOCAL_WRITER_SETUP_LABEL = "Set up the local writer";
 const REVISION_BUSY_MESSAGE = "This draft is already being changed. Try again when it's done.";
-
-export type LocalRevisionRun = { readonly label: string; readonly state: LocalJobState };
 
 // A refused checkCloudTurnAction.
 export type CloudRefusal = { readonly message: string; readonly code?: "daily_cap" };
@@ -54,13 +58,6 @@ export type LocalWriter = {
 const ideaKey = (ideaId: string) => `idea:${ideaId}`;
 const draftKey = (draftId: string) => `draft:${draftId}`;
 
-function without<T>(record: Readonly<Record<string, T>>, key: string): Readonly<Record<string, T>> {
-  if (!(key in record)) return record;
-  const next = { ...record };
-  delete next[key];
-  return next;
-}
-
 // The Studio writer switch and the local runs. The browser runs the model on
 // this computer through Ollama; the server prepares every prompt and checks
 // and saves every answer.
@@ -71,7 +68,11 @@ function without<T>(record: Readonly<Record<string, T>>, key: string): Readonly<
 // - Local runs go one after another, so Ollama answers one call at a time.
 // - Each run can be stopped: leaving Studio stops every run, and a card that
 //   unmounts stops the run it shows (holdIdeaRun, holdRevisionRun). A stopped
-//   run sets no state. A stopped revision is still abandoned on the server.
+//   run reports no more progress, and a stopped revision is still abandoned
+//   on the server. Leaving Studio only hides it (cacheComponents navigates
+//   with <Activity>), so its state survives: every run still ends in that
+//   state, and nothing else is refreshed or shown while it is hidden (see
+//   lib/studio/local-runs.ts).
 // - The cloud writer is never used in place of a failed local run.
 export function useLocalWriter({
   isOwner,
@@ -83,8 +84,8 @@ export function useLocalWriter({
   const router = useRouter();
   const [prefs, setPrefs] = useState<LocalWriterPrefs | null>(null);
   const [status, setStatus] = useState<LocalWriterStatus | null>(null);
-  const [ideaRuns, setIdeaRuns] = useState<Readonly<Record<string, LocalIdeaRun>>>({});
-  const [revisions, setRevisions] = useState<Readonly<Record<string, LocalRevisionRun>>>({});
+  const [runs, dispatch] = useReducer(localRunsReducer, NO_LOCAL_RUNS);
+  // False while Studio is hidden or gone.
   const aliveRef = useRef(false);
   const modelRef = useRef<string | null>(null);
   const checkSeq = useRef(0);
@@ -98,14 +99,16 @@ export function useLocalWriter({
   const mode = writerMode(writer, status);
   const localReady = status ? status.state === "ready" : prefs?.ready === true;
 
+  // Runs on mount and each time Studio is shown again; its cleanup runs when
+  // Studio is hidden or unmounted.
   useEffect(() => {
     aliveRef.current = true;
     setPrefs(readPrefs(window.localStorage));
-    const runs = runsRef.current;
+    const controllers = runsRef.current;
 
     return () => {
       aliveRef.current = false;
-      for (const controller of runs.values()) controller.abort();
+      for (const controller of controllers.values()) controller.abort();
     };
   }, []);
 
@@ -178,73 +181,48 @@ export function useLocalWriter({
       const key = ideaKey(ideaId);
       if (runsRef.current.has(key)) return;
       const controller = startRun(key);
-      const settle = (run: LocalIdeaRun | null) => {
-        endRun(key, controller);
-        if (!aliveRef.current || controller.signal.aborted) return;
-        setIdeaRuns((current) => (run ? { ...current, [ideaId]: run } : without(current, ideaId)));
-      };
 
       let prepared: Awaited<ReturnType<typeof prepareLocalDraftAction>>;
       try {
         // Skips the targets that already have a draft or piece.
         prepared = await prepareLocalDraftAction({ ideaId });
       } catch {
-        settle({ active: false, targets: [], failure: STUDIO_ACTION_FAILED_MESSAGE });
+        prepared = { ok: false, message: STUDIO_ACTION_FAILED_MESSAGE };
+      }
+
+      // Stopped while it was prepared: nothing was queued.
+      if (controller.signal.aborted) {
+        endRun(key, controller);
         return;
       }
 
-      if (!prepared.ok) {
-        settle({ active: false, targets: [], failure: prepared.message });
-        return;
-      }
-
-      if (prepared.jobs.length === 0 || controller.signal.aborted) {
-        settle(null);
+      if (!prepared.ok || prepared.jobs.length === 0) {
+        endRun(key, controller);
+        dispatch(
+          prepared.ok ? { type: "idea_forgotten", ideaId } : { type: "idea_refused", ideaId, message: prepared.message },
+        );
         return;
       }
 
       const { jobs, system } = prepared;
-      setIdeaRuns((current) => ({
-        ...current,
-        [ideaId]: {
-          active: true,
-          failure: null,
-          targets: jobs.map((job) => ({ key: job.targetKey, label: job.label, state: { phase: "waiting" } })),
-        },
-      }));
+      dispatch({ type: "idea_queued", ideaId, jobs });
 
       enqueue(async () => {
         try {
-          await runLocalJobs({
+          await runIdeaLocally({
+            ideaId,
             system,
             jobs,
             model: model(),
-            ask: (request) => chatLocal({ ...request, signal: controller.signal }),
+            signal: controller.signal,
+            ask: chatLocal,
             submit: (job, outputs) => submitLocalDraftAction({ ideaId, targetKey: job.targetKey, outputs }),
-            onUpdate: (targetKey, state) => {
-              if (controller.signal.aborted) return;
-              setIdeaRuns((current) => {
-                const run = current[ideaId];
-                if (!run) return current;
-                const targets = run.targets.map((target) => (target.key === targetKey ? { ...target, state } : target));
-                return { ...current, [ideaId]: { ...run, targets } };
-              });
-            },
+            dispatch,
+            isShown: () => aliveRef.current,
+            refresh,
           });
         } finally {
-          // The snapshot catches up before the run ends, so the card goes
-          // from the local lines straight to the saved drafts.
-          if (aliveRef.current && !controller.signal.aborted) await refresh().catch(() => undefined);
           endRun(key, controller);
-
-          if (aliveRef.current) {
-            const stopped = controller.signal.aborted;
-            setIdeaRuns((current) => {
-              const run = current[ideaId];
-              if (!run) return current;
-              return stopped ? without(current, ideaId) : { ...current, [ideaId]: { ...run, active: false } };
-            });
-          }
         }
       });
     },
@@ -275,50 +253,31 @@ export function useLocalWriter({
         return prepared;
       }
 
+      // Queued even when stopped while it was prepared: the run then fails at
+      // once and abandons the revision the prepare marked.
       const { job, system } = prepared;
-      if (aliveRef.current && !controller.signal.aborted) {
-        setRevisions((current) => ({ ...current, [draftId]: { label: job.label, state: { phase: "waiting" } } }));
-      }
+      if (!controller.signal.aborted) dispatch({ type: "revision_queued", draftId, label: job.label });
 
       enqueue(async () => {
-        const outcome: { last: LocalJobState | null; refused: boolean } = { last: null, refused: false };
-
         try {
-          await runLocalJobs({
+          await reviseLocally({
+            draftId,
+            expectedRevision,
+            instruction,
             system,
-            jobs: [job],
+            job,
             model: model(),
-            ask: (request) => chatLocal({ ...request, signal: controller.signal }),
-            submit: async (_job, outputs) => {
-              // The revision prepared above, unchanged: a draft that moved on
-              // since then is refused, not overwritten.
-              const result = await submitLocalRevisionAction({ draftId, expectedRevision, instruction, outputs });
-              // A refusal has already ended the revision on the server.
-              if (!result.ok) outcome.refused = true;
-              return result;
-            },
-            onUpdate: (_targetKey, state) => {
-              outcome.last = state;
-              // A failure shows as a toast once the revision is abandoned.
-              if (controller.signal.aborted || state.phase === "failed") return;
-              setRevisions((current) => {
-                const run = current[draftId];
-                return run ? { ...current, [draftId]: { ...run, state } } : current;
-              });
-            },
+            signal: controller.signal,
+            ask: chatLocal,
+            submit: submitLocalRevisionAction,
+            abandon: abandonLocalRevisionAction,
+            dispatch,
+            isShown: () => aliveRef.current,
+            refresh,
+            showError: showRequestError,
           });
-
-          const { last } = outcome;
-          if (last?.phase === "failed") {
-            // Ollama failed or the run was stopped: end the revision, so the
-            // card stops showing the draft as being revised.
-            if (!outcome.refused) await abandonLocalRevisionAction({ draftId }).catch(() => undefined);
-            if (aliveRef.current && !controller.signal.aborted) showRequestError(last.message);
-          }
         } finally {
-          if (aliveRef.current) await refresh().catch(() => undefined);
           endRun(key, controller);
-          if (aliveRef.current) setRevisions((current) => without(current, draftId));
         }
       });
 
@@ -329,8 +288,7 @@ export function useLocalWriter({
 
   // Drops an ended run's lines, when the idea is retried on harpy cloud.
   const forgetIdea = useCallback((ideaId: string) => {
-    if (runsRef.current.has(ideaKey(ideaId))) return;
-    setIdeaRuns((current) => without(current, ideaId));
+    dispatch({ type: "idea_forgotten", ideaId });
   }, []);
 
   // The cap copy says Studio can keep drafting on this computer, so the
@@ -356,8 +314,8 @@ export function useLocalWriter({
   return {
     writer,
     mode,
-    ideaRuns,
-    revisions,
+    ideaRuns: runs.ideas,
+    revisions: runs.revisions,
     chooseWriter,
     draftIdea,
     reviseDraft,
