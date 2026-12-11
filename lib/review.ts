@@ -56,18 +56,27 @@ async function resolve(
   const row = rows[0];
   if (row) return { ok: true, draft: toDraftRecord(rawDraftRow(row)) };
   const current = await getDraft(target.brandId, target.draftId);
-  const reason = failureFor(current, expectedRevision, action, expectedStatus);
-  // An edit write also refuses a partly posted thread: read which it was.
+  return { ok: false, reason: failureFor(current, expectedRevision, action, expectedStatus), draft: current };
+}
+
+// For a write that carries noPostedPartsGuard. A refusal on the expected
+// revision, in a state edits allow, may be a partly posted thread: read which.
+async function resolveGuardedEdit(
+  rows: readonly Record<string, unknown>[],
+  target: Target,
+  expectedRevision: number,
+): Promise<ReviewResult> {
+  const result = await resolve(rows, target, expectedRevision, "edit");
   if (
-    current &&
-    action === "edit" &&
-    reason === "invalid_state" &&
-    canApply("edit", current.status) &&
-    (await hasPostedParts({ brandId: target.brandId, draftId: target.draftId, revision: current.revision }))
+    !result.ok &&
+    result.reason === "invalid_state" &&
+    result.draft &&
+    canApply("edit", result.draft.status) &&
+    (await hasPostedParts({ brandId: target.brandId, draftId: target.draftId, revision: result.draft.revision }))
   ) {
-    return { ok: false, reason: "partly_posted", draft: current };
+    return { ok: false, reason: "partly_posted", draft: result.draft };
   }
-  return { ok: false, reason, draft: current };
+  return result;
 }
 
 export async function approveDraft(
@@ -117,7 +126,7 @@ with upd as (
   select ${randomUUID()}::text, upd."id", upd."brand_id", upd."revision", 'manual_edit', upd."text", upd."thread_parts", null, ${input.userId}::text, now() from upd
 )
 select * from upd`);
-  return resolve(result.rows, input, input.expectedRevision, "edit");
+  return resolveGuardedEdit(result.rows, input, input.expectedRevision);
 }
 
 export async function requestRevision(input: Target & { readonly expectedRevision: number }): Promise<ReviewResult> {
@@ -125,7 +134,7 @@ export async function requestRevision(input: Target & { readonly expectedRevisio
 update "draft" set "revision_requested_at" = now(), "updated_at" = now()
 where "id" = ${input.draftId} and "brand_id" = ${input.brandId} and "revision" = ${input.expectedRevision} and "status" in (${statusList(ACTION_FROM_STATES.edit)}) ${noPostedPartsGuard()}
 returning *`);
-  return resolve(result.rows, input, input.expectedRevision, "edit");
+  return resolveGuardedEdit(result.rows, input, input.expectedRevision);
 }
 
 export async function completeRevision(
@@ -150,7 +159,7 @@ with upd as (
   select ${randomUUID()}::text, upd."id", upd."brand_id", upd."revision", 'user_edit_request', upd."text", upd."thread_parts", ${input.instruction}::text, ${input.userId}::text, now() from upd
 )
 select * from upd`);
-  return resolve(result.rows, input, input.expectedRevision, "edit");
+  return resolveGuardedEdit(result.rows, input, input.expectedRevision);
 }
 
 export async function clearRevisionRequest(brandId: string, draftId: string): Promise<void> {

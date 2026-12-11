@@ -384,6 +384,16 @@ describe("partly posted threads", () => {
     expect(mocks.execute).toHaveBeenCalledTimes(3);
   });
 
+  it("setProposedTime refused on a scheduled draft stays invalid_state without reading parts", async () => {
+    mocks.execute.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ posted: 1 }] });
+    mocks.getDraftRows.mockResolvedValueOnce([draftRow({ status: "scheduled" })]);
+    expect(await setProposedTime({ brandId: "b1", draftId: "d1", scheduledAt: null })).toMatchObject({
+      ok: false,
+      reason: "invalid_state",
+    });
+    expect(mocks.execute).toHaveBeenCalledTimes(1);
+  });
+
   it("approve and skip don't carry the guard", async () => {
     mocks.execute.mockResolvedValue({ rows: [rawRow()] });
     await approveDraft({ brandId: "b1", draftId: "d1", expectedRevision: 2, via: "web" });
