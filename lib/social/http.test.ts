@@ -54,6 +54,12 @@ describe("requestJson", () => {
     expect(error.detail).toBe("Your Tweet text is too long.");
   });
 
+  it("maps 403 to permanent with the provider detail", async () => {
+    const error = await failure(requestJson("https://x.test", { fetch: reply(403, { detail: "Duplicate content." }) }));
+    expect(error.kind).toBe("permanent");
+    expect(error.detail).toBe("Duplicate content.");
+  });
+
   it("maps 402 to permanent", async () => {
     const error = await failure(requestJson("https://x.test", { fetch: reply(402, {}) }));
     expect(error.kind).toBe("permanent");

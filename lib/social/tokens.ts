@@ -1,5 +1,5 @@
 import { getRedis } from "@/lib/redis";
-import { readAccountTokens, saveRefreshedTokens } from "@/lib/social/accounts";
+import { readAccountTokens, saveRefreshedTokens, type StoredTokens } from "@/lib/social/accounts";
 import type { SocialAppConfig } from "@/lib/social/config";
 import type { SocialProvider } from "@/lib/social/provider";
 import type { SocialAccountRecord } from "@/lib/social/types";
@@ -7,23 +7,28 @@ import type { SocialAccountRecord } from "@/lib/social/types";
 export const REFRESH_SKEW_MS = 300_000;
 const LOCK_SECONDS = 30;
 
-async function readStored(id: string): Promise<{ accessToken: string; refreshToken: string | null }> {
+async function readStored(id: string): Promise<StoredTokens> {
   const tokens = await readAccountTokens(id);
   if (!tokens) throw new Error("This social account has no stored tokens.");
   return tokens;
 }
 
+function dueForRefresh(expiresAt: Date | null, now: Date): boolean {
+  return expiresAt !== null && expiresAt.getTime() - now.getTime() < REFRESH_SKEW_MS;
+}
+
 // The access token to use now, refreshing it first when it is about to expire.
+// The decision uses the database row, not the caller's record, which may be
+// stale: another process may have refreshed (and rotated the refresh token).
 export async function getAccessToken(
   account: SocialAccountRecord,
   deps: { now: Date; provider: SocialProvider; config: SocialAppConfig; fetch?: typeof fetch },
 ): Promise<string> {
-  const stored = await readStored(account.id);
   const { provider } = deps;
-  const expiresAt = account.accessExpiresAt;
+  const first = await readStored(account.id);
 
-  if (!provider.refresh || !expiresAt || expiresAt.getTime() - deps.now.getTime() >= REFRESH_SKEW_MS) {
-    return stored.accessToken;
+  if (!provider.refresh || !dueForRefresh(first.accessExpiresAt, deps.now)) {
+    return first.accessToken;
   }
 
   const redis = getRedis();
@@ -36,6 +41,10 @@ export async function getAccessToken(
   }
 
   try {
+    // Re-read under the lock: a refresh may have finished since the first read.
+    const stored = await readStored(account.id);
+    if (!dueForRefresh(stored.accessExpiresAt, deps.now)) return stored.accessToken;
+
     const fresh = await provider.refresh({
       config: deps.config,
       accessToken: stored.accessToken,
@@ -45,7 +54,7 @@ export async function getAccessToken(
     });
     const saved = await saveRefreshedTokens({
       id: account.id,
-      previousTokensUpdatedAt: account.tokensUpdatedAt,
+      previousTokensUpdatedAt: stored.tokensUpdatedAt ?? account.tokensUpdatedAt,
       tokens: fresh,
     });
     return saved ? fresh.accessToken : (await readStored(account.id)).accessToken;

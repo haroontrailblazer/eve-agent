@@ -84,7 +84,7 @@ export async function requestJson(
   const detail = detailFrom(body);
   const retryAfter = retryAfterMs(response.headers);
 
-  if (status === 401 || status === 403) throw new ProviderError({ kind: "auth", status, detail });
+  if (status === 401) throw new ProviderError({ kind: "auth", status, detail });
   if (status === 429 || status === 408) throw new ProviderError({ kind: "retryable", status, detail, retryAfterMs: retryAfter });
   if (status >= 500) {
     throw new ProviderError({ kind: write ? "ambiguous" : "retryable", status, detail, retryAfterMs: retryAfter });

@@ -102,11 +102,18 @@ export async function listSocialAccounts(brandId: string): Promise<SocialAccount
   return result.rows.map(toAccount);
 }
 
+export type StoredTokens = {
+  readonly accessToken: string;
+  readonly refreshToken: string | null;
+  readonly accessExpiresAt: Date | null;
+  readonly tokensUpdatedAt: Date | null;
+};
+
 export async function readAccountTokens(
   id: string,
-): Promise<{ accessToken: string; refreshToken: string | null } | null> {
+): Promise<StoredTokens | null> {
   const result = await db.execute(
-    sql`select "access_token_enc", "refresh_token_enc" from "social_account" where "id" = ${id} limit 1`,
+    sql`select "access_token_enc", "refresh_token_enc", "access_expires_at", "tokens_updated_at" from "social_account" where "id" = ${id} limit 1`,
   );
   const row = result.rows[0];
   if (!row) return null;
@@ -116,6 +123,8 @@ export async function readAccountTokens(
   return {
     accessToken: decryptSecret(access),
     refreshToken: refresh ? decryptSecret(refresh) : null,
+    accessExpiresAt: dateOrNull(row.access_expires_at),
+    tokensUpdatedAt: row.tokens_updated_at === undefined ? null : dateOrNull(row.tokens_updated_at),
   };
 }
 

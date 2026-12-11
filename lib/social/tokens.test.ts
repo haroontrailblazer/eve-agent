@@ -23,7 +23,14 @@ const NOW = new Date("2026-12-01T10:00:00.000Z");
 const config = { clientId: "c", clientSecret: "s" };
 const minutes = (n: number) => new Date(NOW.getTime() + n * 60_000);
 
+const TS = new Date("2026-11-01T00:00:00.000Z");
+function dbRow(expires: Date | null, extra: Record<string, unknown> = {}) {
+  return { accessToken: "stored", refreshToken: "r1", accessExpiresAt: expires, tokensUpdatedAt: TS, ...extra };
+}
+
+// Builds the caller's record and makes the database row agree with it.
 function account(expires: Date | null): SocialAccountRecord {
+  mocks.readAccountTokens.mockResolvedValue(dbRow(expires));
   return {
     id: "a1",
     brandId: "b1",
@@ -54,7 +61,6 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.redis = true;
   mocks.set.mockResolvedValue("OK");
-  mocks.readAccountTokens.mockResolvedValue({ accessToken: "stored", refreshToken: "r1" });
 });
 
 describe("getAccessToken", () => {
@@ -78,9 +84,12 @@ describe("getAccessToken", () => {
   it("re-reads stored tokens when the save loses the race", async () => {
     const refresh = vi.fn().mockResolvedValue(fresh);
     mocks.saveRefreshedTokens.mockResolvedValue(false);
-    mocks.readAccountTokens.mockResolvedValueOnce({ accessToken: "stored", refreshToken: "r1" });
-    mocks.readAccountTokens.mockResolvedValueOnce({ accessToken: "winner", refreshToken: "r3" });
-    const token = await getAccessToken(account(minutes(2)), { now: NOW, provider: provider(refresh), config });
+    const acct = account(minutes(2));
+    mocks.readAccountTokens
+      .mockResolvedValueOnce(dbRow(minutes(2)))
+      .mockResolvedValueOnce(dbRow(minutes(2)))
+      .mockResolvedValueOnce(dbRow(minutes(120), { accessToken: "winner", refreshToken: "r3" }));
+    const token = await getAccessToken(acct, { now: NOW, provider: provider(refresh), config });
     expect(token).toBe("winner");
   });
 
@@ -110,5 +119,39 @@ describe("getAccessToken", () => {
       getAccessToken(account(minutes(2)), { now: NOW, provider: provider(refresh), config }),
     ).rejects.toThrow("auth");
     expect(mocks.del).toHaveBeenCalled();
+  });
+
+  it("skips the refresh when the database row was already refreshed", async () => {
+    const stale = account(minutes(2));
+    mocks.readAccountTokens.mockResolvedValue(dbRow(minutes(120), { accessToken: "newer" }));
+    const refresh = vi.fn();
+    const token = await getAccessToken(stale, { now: NOW, provider: provider(refresh), config });
+    expect(token).toBe("newer");
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("skips the refresh when the row is refreshed after the lock is taken", async () => {
+    const stale = account(minutes(2));
+    mocks.readAccountTokens
+      .mockResolvedValueOnce(dbRow(minutes(2)))
+      .mockResolvedValueOnce(dbRow(minutes(120), { accessToken: "newer" }));
+    const refresh = vi.fn();
+    const token = await getAccessToken(stale, { now: NOW, provider: provider(refresh), config });
+    expect(token).toBe("newer");
+    expect(refresh).not.toHaveBeenCalled();
+    expect(mocks.del).toHaveBeenCalled();
+  });
+
+  it("compares and swaps against the freshly read timestamp", async () => {
+    const stale = account(minutes(2));
+    const dbStamp = new Date("2026-11-20T00:00:00.000Z");
+    mocks.readAccountTokens.mockResolvedValue(dbRow(minutes(2), { tokensUpdatedAt: dbStamp }));
+    mocks.saveRefreshedTokens.mockResolvedValue(true);
+    const refresh = vi.fn().mockResolvedValue(fresh);
+    await getAccessToken(stale, { now: NOW, provider: provider(refresh), config });
+    expect(mocks.saveRefreshedTokens).toHaveBeenCalledWith(
+      expect.objectContaining({ previousTokensUpdatedAt: dbStamp }),
+    );
+    expect(stale.tokensUpdatedAt).not.toEqual(dbStamp);
   });
 });

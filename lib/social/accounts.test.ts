@@ -114,7 +114,7 @@ describe("readAccountTokens", () => {
     mocks.execute.mockResolvedValueOnce({
       rows: [{ access_token_enc: encryptSecret("acc"), refresh_token_enc: null }],
     });
-    expect(await readAccountTokens("a1")).toEqual({ accessToken: "acc", refreshToken: null });
+    expect(await readAccountTokens("a1")).toMatchObject({ accessToken: "acc", refreshToken: null });
     mocks.execute.mockResolvedValueOnce({ rows: [{ access_token_enc: "", refresh_token_enc: null }] });
     expect(await readAccountTokens("a1")).toBeNull();
     mocks.execute.mockResolvedValueOnce({ rows: [] });
