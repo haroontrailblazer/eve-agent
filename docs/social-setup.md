@@ -87,6 +87,7 @@ Two dates to know:
 QStash is the clock that wakes harpy. harpy stores jobs in Postgres and asks QStash to call `/jobs/tick` when one is due. A heartbeat every 5 minutes is the safety net.
 
 1. Create an Upstash account at upstash.com and open QStash. The free tier allows 1,000 messages a day.
+   The Vercel integration works too, and sets all four variables for you: `vercel integration add upstash/upstash-qstash --name harpy-qstash --plan free -e production -e preview`.
 2. From the QStash page, copy `QSTASH_URL` (it depends on your region), `QSTASH_TOKEN`, `QSTASH_CURRENT_SIGNING_KEY` and `QSTASH_NEXT_SIGNING_KEY`.
 3. Set all four:
 

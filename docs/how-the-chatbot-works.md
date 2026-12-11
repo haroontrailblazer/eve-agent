@@ -36,7 +36,7 @@ harpy is a Next.js 16 app on the eve agent framework (eve 0.82). This document e
 | `lib/db/schema.ts` | Drizzle tables. |
 | `lib/db/queries.ts` | Chat list, load, event append, session save, finalize, delete. |
 | `lib/chat/*` | Pure chat helpers (event rows, derived view, legacy reducer, chat load, auto-send rule). |
-| `lib/allowlist.ts`, `lib/brand-access.ts` | Who may sign in and which brand they act for. |
+| `lib/access/*`, `lib/allowlist.ts`, `lib/brand-access.ts` | Access status, the owner and pre-approved lists, and which brand each person acts for. |
 | `lib/media/*` | Blob storage, upload limits, SSRF-safe source image loading. |
 | `lib/crypto/secret-box.ts` | Encryption for stored secrets. |
 | `lib/app-origin.ts` | The single place that decides the app origin. |
@@ -109,15 +109,19 @@ Chats created before the eve 0.82 upgrade stored events in a format that may not
 
 A legacy chat opens read-only in `legacy-chat-view.tsx`, with a notice that it was started on an older version. `reduceLegacyEvents` folds the saved events into messages and returns `null` instead of throwing if they no longer reduce. Legacy chats never send and never auto-send.
 
-## Auth, Allowlist and Brands
+## Auth, access requests and brands
 
-harpy is private. Sign in uses Better Auth with Sign in with Vercel.
+Sign in uses Better Auth with Sign in with Vercel.
 
-- `HARPY_OWNER_EMAIL` is always allowed. `HARPY_ALLOWED_EMAILS` adds more people as a comma-separated list. Both are trimmed and lowercased (`lib/allowlist.ts`).
-- `lib/auth.ts` gates account creation and session creation on `isEmailAllowed`, so an email that is not allowed never gets an account.
-- `lib/eve-auth.ts` converts a Better Auth session into an eve principal and throws a forbidden error when the email is not allowed. The principal carries `attributes.brandId`, `channel: "web"`, `email` and `name`.
+- Everyone can sign in. Signing in is the access request.
+- `user_access` and `lib/access/status.ts` hold the three status rules: the owner is always approved, a pre-approved email starts approved, and everyone else starts pending.
+- `getServerViewer`, `getBrandIdForUser` and `resolveChannelAuth` refuse anyone who isn't approved.
+- An approved person gets their own brand.
+- `getViewerAccess` feeds only the waiting screen. It never authorizes anything.
+- Slack threads keep the brand that started them (`slack_thread`).
+- `lib/eve-auth.ts` converts a Better Auth session into an eve principal and throws a forbidden error when the person isn't approved. The principal carries `attributes.brandId`, `channel: "web"`, `email` and `name`.
 - Tools never accept `brandId` or any tenant id as input. They read the brand from the verified `auth.attributes`.
-- Migration `0008_harpy_brands` adds `brand`, `brand_member` and `channel_identity`. `lib/brand-access.ts` finds the viewer's brand. The owner's brand is created on first sign-in. Other allowed emails join it as members only after the owner has signed in once.
+- Migration `0008_harpy_brands` adds `brand`, `brand_member` and `channel_identity`. `lib/brand-access.ts` finds the viewer's brand and creates a new one for each approved person.
 - `lib/app-origin.ts` is the single source of the app origin, used by auth, metadata, the MCP OAuth `redirect_uri` and hosted image URLs. Order: `BETTER_AUTH_URL`, `VERCEL_PROJECT_PRODUCTION_URL`, `VERCEL_URL`, `http://localhost:3000`.
 - `agent/channels/eve.ts` allows the Better Auth adapter, `localDev()` and `vercelOidc()`.
 

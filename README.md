@@ -2,14 +2,14 @@
 
 harpy is a private social media control room built on [eve](https://beta.eve.dev) (0.82) and Next.js 16. It has an agent chat, a studio for drafts and images, and a sidebar shell for the planning pages around them. It uses shadcn/ui, Tailwind CSS, Streamdown, Better Auth, Drizzle, Neon, Upstash Redis and Vercel Blob.
 
-harpy is a fork of the eve chat template. Only the owner and the emails on the allowlist can sign in.
+harpy is a fork of the eve chat template. Anyone can sign in with Vercel to ask for access; the owner approves people inside harpy.
 
 ## Phase 1 status: foundation
 
 Done on the `harpy-v2` branch:
 
 - **Chat.** The web chat runs on eve 0.82 `useEveAgent` with resume. Events persist by eve's `meta.id` and load in `event_index` order. Chats from before the upgrade are legacy and read-only.
-- **Auth and brands.** An email allowlist, plus `brand`, `brand_member` and `channel_identity` tables. Every web principal carries a verified `brandId`.
+- **Auth and brands.** Access requests the owner approves, plus `brand`, `brand_member` and `channel_identity` tables. Every web principal carries a verified `brandId`.
 - **Media.** Images live on public Vercel Blob, with SSRF-safe source loading and direct browser uploads.
 - **Secrets.** MCP tokens and OAuth state are encrypted at rest with `SOCIAL_TOKEN_ENCRYPTION_KEY`.
 - **Design system.** Silver tokens, a type scale, status and platform glyph colors, a system/light/dark theme setting, shadcn primitives and harpy components, all shown on `/design`.
@@ -86,7 +86,7 @@ Without Docker, `pnpm eve:build` uses the `just-bash` sandbox provider, which is
 
 ## Documentation
 
-- [How the chatbot works](docs/how-the-chatbot-works.md): chat hook, persistence, legacy chats, allowlist, media, secrets, shell.
+- [How the chatbot works](docs/how-the-chatbot-works.md): chat hook, persistence, legacy chats, access requests, media, secrets, shell.
 - [Setup and deployment](docs/setup-and-deploy.md): env vars, migrations, Blob, Hobby notes, owner checklist.
 - [WhatsApp setup](docs/whatsapp-setup.md): the Meta runbook and the seven message templates.
 
