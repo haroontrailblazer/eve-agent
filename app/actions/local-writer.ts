@@ -121,7 +121,8 @@ export async function submitLocalRevisionAction(input: {
   return submitLocalRevision({ ...parsed.data, brandId: ctx.brandId, userId: ctx.viewer.id });
 }
 
-// Called when the local model fails, so the draft stops showing as being revised.
+// Called when the local model fails, or when harpy cloud refused to start the
+// revision at the cap, so the draft stops showing as being revised.
 export async function abandonLocalRevisionAction(input: { draftId: string }): Promise<{ ok: true } | Failure> {
   const ctx = await context();
   if (!ctx.ok) return ctx;

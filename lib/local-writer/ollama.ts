@@ -11,10 +11,23 @@ export type LocalWriterStatus =
   | { state: "no_model"; version: string }
   | { state: "ready"; version: string; model: string };
 
-export async function checkLocalWriter(model: string, fetchImpl: typeof fetch = fetch): Promise<LocalWriterStatus> {
+export const LOCAL_CHECK_TIMEOUT_MS = 5_000;
+
+// Each status call gets 5 seconds, so an Ollama that accepts the connection
+// and never answers reads as unreachable instead of checking for good.
+function checkSignal(signal: AbortSignal | undefined): AbortSignal {
+  const timeout = AbortSignal.timeout(LOCAL_CHECK_TIMEOUT_MS);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+export async function checkLocalWriter(
+  model: string,
+  fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
+): Promise<LocalWriterStatus> {
   let version: string;
   try {
-    const res = await fetchImpl(`${OLLAMA_ORIGIN}/api/version`);
+    const res = await fetchImpl(`${OLLAMA_ORIGIN}/api/version`, { signal: checkSignal(signal) });
     if (!res.ok) return { state: "unreachable" };
     const body = (await res.json()) as { version?: unknown };
     if (typeof body.version !== "string") return { state: "unreachable" };
@@ -23,7 +36,7 @@ export async function checkLocalWriter(model: string, fetchImpl: typeof fetch = 
     return { state: "unreachable" };
   }
   try {
-    const res = await fetchImpl(`${OLLAMA_ORIGIN}/api/tags`);
+    const res = await fetchImpl(`${OLLAMA_ORIGIN}/api/tags`, { signal: checkSignal(signal) });
     if (!res.ok) return { state: "no_model", version };
     const body = (await res.json()) as { models?: { name?: unknown }[] };
     const found = (body.models ?? []).some((m) => m.name === model);

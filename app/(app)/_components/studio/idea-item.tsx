@@ -7,7 +7,7 @@ import { showRequestError } from "@/components/harpy/show-request-error";
 import { WorkingIndicator } from "@/components/harpy/working-indicator";
 import { Button } from "@/components/ui/button";
 import { ideaDisplay, localTargetLine, type LocalIdeaRun, type WriterMode } from "@/lib/studio/local-writer-view";
-import { startHarpyRun } from "@/lib/studio/start-run";
+import { dailyCapRefusal, startHarpyRun } from "@/lib/studio/start-run";
 import type { StudioDraft as StudioDraftRecord, StudioIdea } from "@/lib/studio/types";
 import { ideaPhase, ideaSourceLabel } from "@/lib/studio/view-model";
 import { ContentPieceCard } from "./content-piece-card";
@@ -84,8 +84,11 @@ export function IdeaItem({
 
         try {
           await startHarpyRun(result.message);
-        } catch {
-          showRequestError(START_FAILED_MESSAGE);
+        } catch (error) {
+          // Another tab or channel spent the last cloud turn after the check.
+          const refusal = dailyCapRefusal(error);
+          if (refusal) localWriter.showCloudRefusal(refusal);
+          else showRequestError(START_FAILED_MESSAGE);
         }
       }
     } catch {

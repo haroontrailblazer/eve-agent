@@ -14,6 +14,7 @@ import { readPrefs, writePrefs, type LocalWriterPrefs } from "@/lib/local-writer
 import {
   localRunsReducer,
   NO_LOCAL_RUNS,
+  preparedIdeaAction,
   reviseLocally,
   runIdeaLocally,
   type LocalRevisionRun,
@@ -68,10 +69,11 @@ const draftKey = (draftId: string) => `draft:${draftId}`;
 // - Local runs go one after another, so Ollama answers one call at a time.
 // - Each run can be stopped: leaving Studio stops every run, and a card that
 //   unmounts stops the run it shows (holdIdeaRun, holdRevisionRun). A stopped
-//   run reports no more progress, and a stopped revision is still abandoned
-//   on the server. Leaving Studio only hides it (cacheComponents navigates
-//   with <Activity>), so its state survives: every run still ends in that
-//   state, and nothing else is refreshed or shown while it is hidden (see
+//   run reports no more progress: a stopped idea run ends with a line saying
+//   so and a Retry, and a stopped revision is still abandoned on the server.
+//   Leaving Studio only hides it (cacheComponents navigates with <Activity>),
+//   so its state survives: every run still ends in that state, and nothing
+//   else is refreshed or shown while it is hidden (see
 //   lib/studio/local-runs.ts).
 // - The cloud writer is never used in place of a failed local run.
 export function useLocalWriter({
@@ -190,22 +192,17 @@ export function useLocalWriter({
         prepared = { ok: false, message: STUDIO_ACTION_FAILED_MESSAGE };
       }
 
-      // Stopped while it was prepared: nothing was queued.
-      if (controller.signal.aborted) {
-        endRun(key, controller);
-        return;
-      }
+      // Stopped while it was prepared: nothing is queued, and the card says so
+      // and offers Retry.
+      const action = preparedIdeaAction(ideaId, prepared, controller.signal.aborted);
+      dispatch(action);
 
-      if (!prepared.ok || prepared.jobs.length === 0) {
+      if (!prepared.ok || action.type !== "idea_queued") {
         endRun(key, controller);
-        dispatch(
-          prepared.ok ? { type: "idea_forgotten", ideaId } : { type: "idea_refused", ideaId, message: prepared.message },
-        );
         return;
       }
 
       const { jobs, system } = prepared;
-      dispatch({ type: "idea_queued", ideaId, jobs });
 
       enqueue(async () => {
         try {

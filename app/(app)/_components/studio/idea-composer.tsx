@@ -14,7 +14,7 @@ import {
   type PieceKind,
   type SocialPlatform,
 } from "@/lib/drafts/types";
-import { startHarpyRun } from "@/lib/studio/start-run";
+import { dailyCapRefusal, startHarpyRun } from "@/lib/studio/start-run";
 import { LOCAL_WRITER_SETUP_HREF, LOCAL_WRITER_SETUP_LABEL, type LocalWriter } from "./use-local-writer";
 import { STUDIO_ACTION_FAILED_MESSAGE } from "./use-studio-snapshot";
 
@@ -78,8 +78,12 @@ export function IdeaComposer({
       if (mode === "cloud") {
         try {
           await startHarpyRun(result.message);
-        } catch {
-          showRequestError(START_FAILED_MESSAGE);
+        } catch (error) {
+          // Another tab or channel spent the last cloud turn after the check.
+          // The idea stays requested and offers Try again after 10 minutes.
+          const refusal = dailyCapRefusal(error);
+          if (refusal) localWriter.showCloudRefusal(refusal);
+          else showRequestError(START_FAILED_MESSAGE);
         }
       } else {
         await localWriter.draftIdea(result.ideaId);

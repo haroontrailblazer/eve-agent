@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { useId, useState, type KeyboardEvent } from "react";
+import { abandonLocalRevisionAction } from "@/app/actions/local-writer";
 import { checkCloudTurnAction, requestDraftRevisionAction, saveDraftEditAction } from "@/app/actions/studio";
 import { showRequestError } from "@/components/harpy/show-request-error";
 import { Button } from "@/components/ui/button";
@@ -7,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PLATFORM_LIMITS } from "@/lib/drafts/lint";
 import { postsToEditText } from "@/lib/drafts/thread-text";
-import { startHarpyRun } from "@/lib/studio/start-run";
+import { dailyCapRefusal, startHarpyRun } from "@/lib/studio/start-run";
 import type { StudioDraft } from "@/lib/studio/types";
 import { LOCAL_WRITER_SETUP_HREF, LOCAL_WRITER_SETUP_LABEL, type LocalWriter } from "./use-local-writer";
 import { STUDIO_ACTION_FAILED_MESSAGE } from "./use-studio-snapshot";
@@ -117,8 +118,17 @@ export function DraftEditor({
       // the card stops showing it as refining after 10 minutes.
       try {
         await startHarpyRun(result.message);
-      } catch {
-        showRequestError(REVISION_START_FAILED_MESSAGE);
+      } catch (error) {
+        const refusal = dailyCapRefusal(error);
+
+        if (refusal) {
+          // Another tab or channel spent the last cloud turn after the check.
+          // No run will clear the mark, so clear it now.
+          await abandonLocalRevisionAction({ draftId: draft.id }).catch(() => undefined);
+          localWriter.showCloudRefusal(refusal);
+        } else {
+          showRequestError(REVISION_START_FAILED_MESSAGE);
+        }
       }
     }
 

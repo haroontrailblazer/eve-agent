@@ -30,6 +30,58 @@ describe("checkLocalWriter", () => {
     });
     expect(f.mock.calls[0][0]).toBe("http://localhost:11434/api/version");
   });
+
+  // Like fetch: settles only when its signal aborts.
+  const hang = (_url: string, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+    });
+
+  it("gives each call 5 seconds, so a hung Ollama reads as unreachable", async () => {
+    const timeout = new AbortController();
+    const spy = vi.spyOn(AbortSignal, "timeout").mockReturnValue(timeout.signal);
+    const f = vi.fn(hang);
+
+    try {
+      const check = checkLocalWriter("gemma4:e4b", f as never);
+      await vi.waitFor(() => expect(f).toHaveBeenCalledTimes(1));
+      timeout.abort();
+
+      expect(await check).toEqual({ state: "unreachable" });
+      expect(spy).toHaveBeenCalledWith(5000);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("reads a hung model list as no_model", async () => {
+    const timeout = new AbortController();
+    const spy = vi.spyOn(AbortSignal, "timeout").mockReturnValue(timeout.signal);
+    const f = vi.fn((url: string, init?: RequestInit) =>
+      url.endsWith("/api/version") ? Promise.resolve(json({ version: "0.9.0" })) : hang(url, init),
+    );
+
+    try {
+      const check = checkLocalWriter("gemma4:e4b", f as never);
+      await vi.waitFor(() => expect(f).toHaveBeenCalledTimes(2));
+      timeout.abort();
+
+      expect(await check).toEqual({ state: "no_model", version: "0.9.0" });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("stops when the caller's signal aborts", async () => {
+    const caller = new AbortController();
+    caller.abort();
+    const f = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.signal?.aborted) throw new DOMException("aborted", "AbortError");
+      return json({ version: "0.9.0" });
+    });
+
+    expect(await checkLocalWriter("gemma4:e4b", f as never, caller.signal)).toEqual({ state: "unreachable" });
+  });
 });
 
 describe("statusLine", () => {

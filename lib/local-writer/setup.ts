@@ -53,6 +53,16 @@ export async function localNetworkPermission(): Promise<"granted" | "prompt" | "
   return "unknown";
 }
 
+export type LocalNetworkPermission = Awaited<ReturnType<typeof localNetworkPermission>>;
+
+// Whether the Settings card may call Ollama when it opens. A call raises the
+// browser's local network prompt when the permission isn't granted yet, and
+// step 3 explains that prompt, so the card then waits for a button. When the
+// browser can't say, the call goes ahead: there is no prompt to wait for.
+export function checksOnLoad(permission: LocalNetworkPermission): boolean {
+  return permission === "granted" || permission === "unknown";
+}
+
 const DEFAULT_MODEL_TAG = "gemma4:e4b";
 
 export function recommendModel(deviceMemory: number | undefined): { tag: string; note: string | null } {

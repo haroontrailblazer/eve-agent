@@ -18,6 +18,7 @@ import {
 } from "@/lib/local-writer/ollama";
 import { readPrefs, writePrefs, type LocalWriterPrefs } from "@/lib/local-writer/prefs";
 import {
+  checksOnLoad,
   detectOs,
   localNetworkPermission,
   originCommand,
@@ -26,6 +27,7 @@ import {
 } from "@/lib/local-writer/setup";
 
 const DEFAULT_PREFS: LocalWriterPrefs = { model: "gemma4:e4b", useLocal: null, ready: false };
+const NOT_CHECKED = "Not checked yet.";
 
 const TEST_FORMAT = {
   type: "object",
@@ -46,7 +48,8 @@ export function LocalWriterCard() {
   const [os, setOs] = useState<ClientOs | null>(null);
   const [origin, setOrigin] = useState("");
   const [status, setStatus] = useState<LocalWriterStatus | null>(null);
-  const [checking, setChecking] = useState(false);
+  // True from the start: the card asks the browser before it checks.
+  const [checking, setChecking] = useState(true);
   const [permission, setPermission] = useState<string>("unknown");
   const [recommendNote, setRecommendNote] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -95,7 +98,17 @@ export function LocalWriterCard() {
     setOrigin(window.location.origin);
     const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
     setRecommendNote(recommendModel(memory).note);
-    void refresh(stored.model);
+    // Calling Ollama raises the browser's local network prompt when the
+    // permission isn't granted yet. Step 3 explains it, so the card waits for
+    // a button then.
+    void (async () => {
+      const seq = checkSeq.current;
+      const initial = await localNetworkPermission();
+      if (!mounted.current || seq !== checkSeq.current) return;
+      setPermission(initial);
+      if (checksOnLoad(initial)) void refresh(stored.model);
+      else setChecking(false);
+    })();
     return () => {
       mounted.current = false;
       pullAbort.current?.abort();
@@ -190,7 +203,9 @@ export function LocalWriterCard() {
   return (
     <Card className="flex-col gap-5 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-small text-foreground">{status ? statusLine(status) : "Checking..."}</p>
+        <p className="text-small text-foreground">
+          {status ? statusLine(status) : checking ? "Checking..." : NOT_CHECKED}
+        </p>
         <Badge variant={ready ? "default" : "secondary"}>{ready ? "ready" : "not ready"}</Badge>
       </div>
       {status?.state === "unreachable" ? (

@@ -1,13 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import type { LocalSubmitResult, LocalWriterJob } from "@/lib/local-writer/drafting";
 import {
+  LOCAL_RUN_STOPPED,
   localRunsReducer,
   NO_LOCAL_RUNS,
+  preparedIdeaAction,
   reviseLocally,
   runIdeaLocally,
   type LocalRuns,
   type LocalRunsAction,
 } from "@/lib/studio/local-runs";
+import { ideaDisplay } from "@/lib/studio/local-writer-view";
 
 const FAILURE = "Your local writer stopped responding. Check that Ollama is running, then try again.";
 const STALE = "That draft changed. Showing the latest.";
@@ -57,12 +60,27 @@ describe("localRunsReducer", () => {
     expect(runs.ideas.i1.targets.map((t) => t.state.phase)).toEqual(["saved", "waiting"]);
   });
 
-  it("keeps an ended run's lines, inactive, and drops a stopped one", () => {
+  it("keeps an ended run's lines, inactive", () => {
     const runs = queued("i1", [job("x", "X post")]);
     const ended = localRunsReducer(runs, { type: "idea_ended", ideaId: "i1", stopped: false });
     expect(ended.ideas.i1.active).toBe(false);
+    expect(ended.ideas.i1.failure).toBeNull();
     expect(ended.ideas.i1.targets).toHaveLength(1);
-    expect(localRunsReducer(runs, { type: "idea_ended", ideaId: "i1", stopped: true }).ideas).toEqual({});
+  });
+
+  it("ends a stopped run with the stopped line, keeping only the lines that finished", () => {
+    let runs = queued("i1", [job("x", "X post"), job("linkedin", "LinkedIn post"), job("threads", "Threads post")]);
+    runs = localRunsReducer(runs, { type: "idea_progress", ideaId: "i1", targetKey: "x", state: { phase: "saved" } });
+    runs = localRunsReducer(runs, { type: "idea_progress", ideaId: "i1", targetKey: "linkedin", state: { phase: "writing" } });
+
+    const stopped = localRunsReducer(runs, { type: "idea_ended", ideaId: "i1", stopped: true });
+
+    expect(LOCAL_RUN_STOPPED).toBe("Drafting stopped when you left Studio.");
+    expect(stopped.ideas.i1).toEqual({
+      active: false,
+      failure: LOCAL_RUN_STOPPED,
+      targets: [{ key: "x", label: "X post", state: { phase: "saved" } }],
+    });
   });
 
   it("records a refused prepare as a failed, inactive run", () => {
@@ -112,9 +130,10 @@ describe("runIdeaLocally", () => {
     return { state, run, refresh, submit, controller };
   }
 
-  it("leaves no active entry when the run is stopped while Studio is hidden", async () => {
+  it("ends a run stopped while Studio is hidden with the stopped line and a Retry", async () => {
     // Leaving Studio hides it: its state stays, its effects are cleaned up and
-    // every run is aborted.
+    // every run is aborted. The idea is still requested, so the snapshot says
+    // drafting until the 10-minute stall; the card must offer Retry instead.
     const controller = new AbortController();
     const ask = askWith(() => {
       controller.abort();
@@ -123,8 +142,8 @@ describe("runIdeaLocally", () => {
     const { state, run, refresh, submit } = setup({ ask, shown: false, controller });
     await run;
 
-    expect(state.runs.ideas.i1).toBeUndefined();
-    expect(Object.values(state.runs.ideas).some((r) => r.active)).toBe(false);
+    expect(state.runs.ideas.i1).toEqual({ active: false, failure: LOCAL_RUN_STOPPED, targets: [] });
+    expect(ideaDisplay("drafting", state.runs.ideas.i1)).toEqual({ kind: "local", run: state.runs.ideas.i1, canRetry: true });
     expect(submit).not.toHaveBeenCalled();
     expect(refresh).not.toHaveBeenCalled();
   });
@@ -149,6 +168,39 @@ describe("runIdeaLocally", () => {
       { phase: "failed", message: FAILURE },
     ]);
     expect(state.log.slice(-2)).toEqual(["refresh", "idea_ended"]);
+  });
+});
+
+describe("preparedIdeaAction", () => {
+  const jobs = [job("x", "X post")];
+
+  it("queues the prepared jobs", () => {
+    expect(preparedIdeaAction("i1", { ok: true, jobs }, false)).toEqual({ type: "idea_queued", ideaId: "i1", jobs });
+  });
+
+  it("records a prepare stopped in flight as stopped, with a Retry", () => {
+    const action = preparedIdeaAction("i1", { ok: true, jobs }, true);
+    expect(action).toEqual({ type: "idea_refused", ideaId: "i1", message: LOCAL_RUN_STOPPED });
+
+    const run = localRunsReducer(NO_LOCAL_RUNS, action).ideas.i1;
+    expect(run).toEqual({ active: false, failure: LOCAL_RUN_STOPPED, targets: [] });
+    expect(ideaDisplay("drafting", run)).toEqual({ kind: "local", run, canRetry: true });
+  });
+
+  it("records the server's refusal, stopped or not", () => {
+    for (const stopped of [false, true]) {
+      expect(preparedIdeaAction("i1", { ok: false, message: "That idea is gone." }, stopped)).toEqual({
+        type: "idea_refused",
+        ideaId: "i1",
+        message: "That idea is gone.",
+      });
+    }
+  });
+
+  it("hands an idea with nothing left to draft back to the snapshot", () => {
+    for (const stopped of [false, true]) {
+      expect(preparedIdeaAction("i1", { ok: true, jobs: [] }, stopped)).toEqual({ type: "idea_forgotten", ideaId: "i1" });
+    }
   });
 });
 

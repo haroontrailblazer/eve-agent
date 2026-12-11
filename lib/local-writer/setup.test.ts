@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { detectOs, localNetworkPermission, originCommand, recommendModel } from "./setup";
+import { checksOnLoad, detectOs, localNetworkPermission, originCommand, recommendModel } from "./setup";
 
 const O = "https://eve-harpy.vercel.app";
 
@@ -72,5 +72,14 @@ describe("localNetworkPermission", () => {
     });
     vi.stubGlobal("navigator", { permissions: { query } });
     expect(await localNetworkPermission()).toBe("unknown");
+  });
+});
+
+describe("checksOnLoad", () => {
+  it("checks on load only when the browser won't ask, so its prompt follows step 3", () => {
+    expect(checksOnLoad("granted")).toBe(true);
+    expect(checksOnLoad("unknown")).toBe(true);
+    expect(checksOnLoad("prompt")).toBe(false);
+    expect(checksOnLoad("denied")).toBe(false);
   });
 });

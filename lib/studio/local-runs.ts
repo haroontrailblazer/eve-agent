@@ -11,6 +11,13 @@ import type { LocalIdeaRun } from "@/lib/studio/local-writer-view";
 // <Activity>), so every run ends in the state, even one stopped while Studio
 // was hidden: an active entry with no run behind it would keep a card working
 // for good. Progress stops at the abort.
+//
+// A stopped idea run, or one whose prepare was stopped, ends with
+// LOCAL_RUN_STOPPED and a Retry. The idea is still requested, so the snapshot
+// alone would show it drafting until the 10-minute stall. A stopped revision
+// leaves no entry: it is abandoned, which clears the draft's revising state.
+
+export const LOCAL_RUN_STOPPED = "Drafting stopped when you left Studio.";
 
 export type LocalRevisionRun = { readonly label: string; readonly state: LocalJobState };
 
@@ -44,6 +51,10 @@ function without<T>(record: Readonly<Record<string, T>>, key: string): Readonly<
   return next;
 }
 
+function isFinished(target: LocalIdeaRun["targets"][number]): boolean {
+  return target.state.phase === "saved" || target.state.phase === "failed";
+}
+
 export function localRunsReducer(runs: LocalRuns, action: LocalRunsAction): LocalRuns {
   switch (action.type) {
     case "idea_queued":
@@ -74,10 +85,12 @@ export function localRunsReducer(runs: LocalRuns, action: LocalRunsAction): Loca
     case "idea_ended": {
       const run = runs.ideas[action.ideaId];
       if (!run) return runs;
-      // A stopped run hands the card back to the snapshot; an ended one keeps
-      // its lines, and Retry for what failed.
-      if (action.stopped) return { ...runs, ideas: without(runs.ideas, action.ideaId) };
-      return { ...runs, ideas: { ...runs.ideas, [action.ideaId]: { ...run, active: false } } };
+      // An ended run keeps its lines, and Retry for what failed. A stopped one
+      // keeps only the lines that finished: the rest stopped where they were.
+      const ended: LocalIdeaRun = action.stopped
+        ? { active: false, failure: LOCAL_RUN_STOPPED, targets: run.targets.filter(isFinished) }
+        : { ...run, active: false };
+      return { ...runs, ideas: { ...runs.ideas, [action.ideaId]: ended } };
     }
     case "idea_forgotten":
       if (runs.ideas[action.ideaId]?.active) return runs;
@@ -96,6 +109,20 @@ export function localRunsReducer(runs: LocalRuns, action: LocalRunsAction): Loca
     case "revision_ended":
       return { ...runs, revisions: without(runs.revisions, action.draftId) };
   }
+}
+
+type PreparedIdea =
+  | { readonly ok: true; readonly jobs: readonly Pick<LocalWriterJob, "targetKey" | "label">[] }
+  | { readonly ok: false; readonly message: string };
+
+// What an idea's prepare leaves in the state: its run queued, the server's
+// refusal, the stopped line when Studio was left while it was prepared, or
+// nothing when every target already has a draft.
+export function preparedIdeaAction(ideaId: string, prepared: PreparedIdea, stopped: boolean): LocalRunsAction {
+  if (!prepared.ok) return { type: "idea_refused", ideaId, message: prepared.message };
+  if (prepared.jobs.length === 0) return { type: "idea_forgotten", ideaId };
+  if (stopped) return { type: "idea_refused", ideaId, message: LOCAL_RUN_STOPPED };
+  return { type: "idea_queued", ideaId, jobs: prepared.jobs };
 }
 
 type RunDeps = {
