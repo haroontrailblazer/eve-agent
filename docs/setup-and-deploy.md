@@ -481,7 +481,7 @@ Anyone can sign in with Vercel, and signing in is the request. The owner approve
 Tick an item only when you observe it.
 
 1. Merge. The migration is already applied.
-2. Sign in as the owner. Your brand looks as before, and the sidebar shows Access. If you see the waiting screen instead, use the troubleshooting fix above.
+2. Sign in as the owner. Your brand looks as before, and the sidebar shows Access. If you see the waiting screen instead, use the [troubleshooting fix](#troubleshooting) below.
 3. In a private window, sign in with a second Vercel account. It shows "Your request is with the owner" with that account's email. Your sidebar shows Access with 1 after a reload.
 4. Approve it. Reload the private window. The test account gets the Studio with an empty brand: none of your drafts, ideas, voice, media, chats or channels.
 5. Remove it. Its next action fails, and a reload shows "Your request wasn't approved". It stays under Rejected.
@@ -504,7 +504,12 @@ If sign-in redirects to an auth error after the OAuth consent screen, confirm th
 
 If `pnpm db:migrate` says `DATABASE_URL` is missing, either run `pnpm db:migrate:production` for production or pull a Development-scoped Neon env var into `.env.local`.
 
-If you sign in as the owner and see "Your request is with the owner", the email on that screen is the one Vercel returned. Set `HARPY_OWNER_EMAIL` to exactly that email (`vercel env rm HARPY_OWNER_EMAIL production preview`, then `printf '%s' "<email>" | vercel env add HARPY_OWNER_EMAIL production preview`) and redeploy.
+If you sign in as the owner and see "Your request is with the owner", the email on that screen is the one Vercel returned. Set `HARPY_OWNER_EMAIL` to exactly that email, one environment per line, then redeploy:
+
+```bash
+vercel env update HARPY_OWNER_EMAIL production --value "<email>" --yes
+vercel env update HARPY_OWNER_EMAIL preview --value "<email>" --yes
+```
 
 If rate limiting setup is missing, provision Upstash Redis and pull env vars again.
 
