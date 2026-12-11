@@ -104,6 +104,23 @@ returning *`);
   return result.rows.length > 0;
 }
 
+// Another run holds the draft, or it was rescheduled to later after the load.
+// This job's key is running, so the reschedule couldn't re-enqueue it: this
+// job carries the new time.
+async function afterLostClaim(loaded: DraftRecord, now: Date): Promise<JobOutcome> {
+  const current = await getDraft(loaded.brandId, loaded.id);
+  const scheduledMs = timeOf(current?.scheduledAt ?? null);
+  if (
+    current?.status === "scheduled" &&
+    current.revision === loaded.revision &&
+    scheduledMs !== null &&
+    scheduledMs > now.getTime() + EARLY_MS
+  ) {
+    return { kind: "reschedule", at: new Date(scheduledMs) };
+  }
+  return DONE;
+}
+
 async function returnToScheduled(draft: DraftRecord): Promise<void> {
   await db.execute(sql`
 update "draft" set "status" = 'scheduled', "updated_at" = now()
@@ -288,7 +305,7 @@ export async function runPublishJob(
 
   // 2. Claim. Every check that can fail the draft comes after this, so a run
   // that loses the claim changes nothing.
-  if (!(await claimDraft(draft))) return DONE;
+  if (!(await claimDraft(draft))) return afterLostClaim(draft, now);
 
   // 3. The publication row for this revision. One already sent only needs the
   // draft marked published, whatever the limit or the account says now.

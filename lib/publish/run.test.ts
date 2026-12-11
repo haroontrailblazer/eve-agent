@@ -492,12 +492,12 @@ describe("runPublishJob: claim and checks", () => {
     );
   });
 
-  it("does not publish a draft rescheduled to later between load and claim (M2)", async () => {
+  it("does not publish a draft rescheduled to later between load and claim, and carries the new time (M2)", async () => {
     const draft = addDraft();
     mocks.getDraft.mockResolvedValueOnce({ ...draft });
     draft.scheduledAt = at(2 * 3_600_000).toISOString();
     const provider = fakeProvider();
-    expect(await runPublishJob(job(), NOW, deps(provider))).toEqual({ kind: "done" });
+    expect(await runPublishJob(job(), NOW, deps(provider))).toEqual({ kind: "reschedule", at: at(2 * 3_600_000) });
     expect(claims()).toHaveLength(1);
     expect(draftOf().status).toBe("scheduled");
     expect(mocks.openPublication).not.toHaveBeenCalled();
