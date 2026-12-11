@@ -51,7 +51,7 @@ describe("checkWebSend", () => {
     expect(await checkWebSend({ brandId: "b1", message: "hi", viewer })).toEqual({
       allowed: false,
       message: CAP_COPY.cloudTurns,
-      retryAfter: 900,
+      retryAfter: 0,
     });
   });
 

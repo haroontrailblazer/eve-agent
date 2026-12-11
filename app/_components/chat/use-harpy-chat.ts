@@ -195,7 +195,7 @@ export function useHarpyChat({
         const limit = await checkSendLimitAction({ message: text });
 
         if (!limit.allowed) {
-          onError(`${limit.message} Retry in ${limit.retryAfter}s.`);
+          onError(limit.retryAfter > 0 ? `${limit.message} Retry in ${limit.retryAfter}s.` : limit.message);
           return false;
         }
 
@@ -245,7 +245,7 @@ export function useHarpyChat({
         const limit = await checkSendLimitAction();
 
         if (!limit.allowed) {
-          onError(`${limit.message} Retry in ${limit.retryAfter}s.`);
+          onError(limit.retryAfter > 0 ? `${limit.message} Retry in ${limit.retryAfter}s.` : limit.message);
           return;
         }
 

@@ -19,6 +19,7 @@ export type WebSendCheck =
   | { readonly allowed: true }
   | { readonly allowed: false; readonly message: string; readonly retryAfter: number };
 
+// retryAfter is 0 for a daily-cap refusal: the copy already says "tomorrow".
 // A courtesy check for the browser. Spends nothing: eve auth spends when the message arrives.
 export async function checkWebSend(input: {
   readonly viewer: Viewer;
@@ -46,5 +47,5 @@ export async function checkWebSend(input: {
     email: input.viewer.email,
   });
 
-  return daily.ok ? { allowed: true } : { allowed: false, message: CAP_COPY.cloudTurns, retryAfter: daily.retryAfter };
+  return daily.ok ? { allowed: true } : { allowed: false, message: CAP_COPY.cloudTurns, retryAfter: 0 };
 }
