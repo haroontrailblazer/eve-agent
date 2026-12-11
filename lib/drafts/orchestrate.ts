@@ -1,6 +1,7 @@
 import type { AgentSendOptions } from "eve/tools";
 import { hasLintErrors, lintPost, lintText, type LintIssue } from "@/lib/drafts/lint";
 import type { ContentPieceRecord } from "@/lib/drafts/records";
+import { PARTLY_POSTED_MESSAGE } from "@/lib/drafts/state";
 import type { ReviewResult } from "@/lib/review";
 import type { saveContentPiece, SaveGeneratedDraftInput, SaveGeneratedDraftResult } from "@/lib/drafts/store";
 import { PIECE_KINDS, SOCIAL_PLATFORM_KEYS, targetKey, type DraftTarget, type PieceKind, type SocialPlatform } from "@/lib/drafts/types";
@@ -253,7 +254,12 @@ async function savePost(
     mode,
   });
   if (!saved.ok) {
-    const message = saved.reason === "not_found" ? IDEA_GONE_MESSAGE : DRAFT_CHANGED_MESSAGE;
+    const message =
+      saved.reason === "not_found"
+        ? IDEA_GONE_MESSAGE
+        : saved.reason === "partly_posted"
+          ? PARTLY_POSTED_MESSAGE
+          : DRAFT_CHANGED_MESSAGE;
     return { kind: "failed", target: key, message };
   }
   // Another run created this draft first; ours was not written.
@@ -497,6 +503,7 @@ export async function runRevision(deps: RevisionDeps, plan: RevisionPlan): Promi
   }
   if (!completed.ok) {
     if (completed.reason === "stale") return fail(REVISION_STALE_MESSAGE);
+    if (completed.reason === "partly_posted") return fail(PARTLY_POSTED_MESSAGE);
     return fail(completed.reason === "not_found" ? DRAFT_GONE_MESSAGE : DRAFT_LOCKED_MESSAGE);
   }
 

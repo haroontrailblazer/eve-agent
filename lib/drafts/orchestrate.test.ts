@@ -121,7 +121,7 @@ function fakeDeps(options: {
   readonly imageFails?: boolean;
   readonly attachFails?: boolean;
   readonly attachMisses?: boolean;
-  readonly saveResult?: "stale" | "not_found" | "already_there";
+  readonly saveResult?: "stale" | "not_found" | "partly_posted" | "already_there";
   readonly pieceThrows?: Error;
   readonly pieceGone?: boolean;
   readonly clearThrows?: boolean;
@@ -149,6 +149,7 @@ function fakeDeps(options: {
       saved.push(input);
       if (options.saveResult === "stale") return { ok: false, reason: "stale", draft: null };
       if (options.saveResult === "not_found") return { ok: false, reason: "not_found", draft: null };
+      if (options.saveResult === "partly_posted") return { ok: false, reason: "partly_posted", draft: null };
       if (options.saveResult === "already_there") {
         return { ok: true, draft: draftRecord(input, "draft-other", 1), created: false };
       }
@@ -324,6 +325,16 @@ describe("runDrafting", () => {
     const deps = fakeDeps({ replies: { x: [post("x", ["New."])] }, saveResult: "stale" });
     const result = await runDrafting(deps, plan({ targets: ["x"], existing: { x: { draftId: "d1", revision: 2 } }, redraft: true }));
     expect(result).toMatchObject({ ok: true, drafts: [], failed: [{ target: "post:x", message: "That draft changed while harpy was writing." }] });
+  });
+
+  it("reports a redraft of a partly posted thread with the partly posted copy (I1)", async () => {
+    const deps = fakeDeps({ replies: { x: [post("x", ["New."])] }, saveResult: "partly_posted" });
+    const result = await runDrafting(deps, plan({ targets: ["x"], existing: { x: { draftId: "d1", revision: 2 } }, redraft: true }));
+    expect(result).toMatchObject({
+      ok: true,
+      drafts: [],
+      failed: [{ target: "post:x", message: "Part of this thread is already live. Tap Retry to finish it, or Skip it." }],
+    });
   });
 
   it("skips a draft another run created first", async () => {
@@ -590,7 +601,7 @@ describe("runRevision", () => {
 
   function revisionDeps(options: {
     readonly replies?: WriterReply[];
-    readonly completeReason?: "stale" | "not_found" | "invalid_state";
+    readonly completeReason?: "stale" | "not_found" | "invalid_state" | "partly_posted";
     readonly attachResult?: boolean;
   }) {
     const replies = options.replies ?? [post("x", ["  Shorter post  "], { imagePrompt: "new prompt" })];
@@ -659,6 +670,17 @@ describe("runRevision", () => {
     expect(result).toEqual({
       ok: false,
       message: "That draft changed while harpy was writing. Try again on the latest version.",
+    });
+    expect(abandon).toHaveBeenCalledTimes(1);
+    expect(generateImage).not.toHaveBeenCalled();
+  });
+
+  it("abandons with the partly posted copy when part of the thread is live (I1)", async () => {
+    const { deps, abandon, generateImage } = revisionDeps({ completeReason: "partly_posted" });
+    const result = await runRevision(deps, revisionPlan({ regenerateImage: true }));
+    expect(result).toEqual({
+      ok: false,
+      message: "Part of this thread is already live. Tap Retry to finish it, or Skip it.",
     });
     expect(abandon).toHaveBeenCalledTimes(1);
     expect(generateImage).not.toHaveBeenCalled();

@@ -431,6 +431,17 @@ describe("reviewFailureReply", () => {
     });
   });
 
+  it.each(["failed", "scheduled", "pending_review"] as const)(
+    "says part of the thread is live, with no card, for a partly posted %s draft (I1)",
+    (status) => {
+      expect(reviewFailureReply({ reason: "partly_posted", current: draft("d1", status, 2), revision: 2 })).toEqual({
+        kind: "reply",
+        text: "Part of this thread is already live. Tap Retry to finish it, or Skip it.",
+        card: null,
+      });
+    },
+  );
+
   it("attaches the card only for a pending draft", () => {
     const pending = draft("d1", "pending_review", 3);
     expect(reviewFailureReply({ reason: "stale", current: pending, revision: 2, tapTarget: "approved" })).toEqual({

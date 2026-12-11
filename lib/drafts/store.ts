@@ -14,7 +14,7 @@ import {
   toDraftRecord,
   toIdeaRecord,
 } from "@/lib/drafts/records";
-import { ACTION_FROM_STATES } from "@/lib/drafts/state";
+import { ACTION_FROM_STATES, canApply } from "@/lib/drafts/state";
 import { postsToText } from "@/lib/drafts/thread-text";
 import type {
   DraftState,
@@ -24,6 +24,7 @@ import type {
   PieceKind,
   SocialPlatform,
 } from "@/lib/drafts/types";
+import { hasPostedParts, noPostedPartsGuard } from "@/lib/publish/publications";
 
 export { IDEA_MAX_CHARS } from "@/lib/drafts/limits";
 
@@ -144,7 +145,12 @@ export type SaveGeneratedDraftInput = {
 
 export type SaveGeneratedDraftResult =
   | { readonly ok: true; readonly draft: DraftRecord; readonly created: boolean }
-  | { readonly ok: false; readonly reason: "stale" | "not_found"; readonly draft: DraftRecord | null };
+  | {
+      readonly ok: false;
+      // partly_posted: part of the thread is live, so a new revision would post it again.
+      readonly reason: "stale" | "not_found" | "partly_posted";
+      readonly draft: DraftRecord | null;
+    };
 
 export async function saveGeneratedDraft(input: SaveGeneratedDraftInput): Promise<SaveGeneratedDraftResult> {
   const text = postsToText(input.posts);
@@ -188,7 +194,7 @@ select * from ins`);
   const result = await db.execute(sql`
 with upd as (
   update "draft" set "hook" = ${input.hook}, "text" = ${text}, "thread_parts" = ${parts}::jsonb, "image_prompt" = ${input.imagePrompt}, "scheduled_at" = ${input.scheduledAt}::timestamptz, "notes" = ${input.notes}, "revision" = "revision" + 1, "status" = 'pending_review', "approved_at" = null, "approved_via" = null, "revision_requested_at" = null, "updated_at" = now()
-  where "idea_id" = ${input.ideaId} and "platform" = ${input.platform} and "brand_id" = ${input.brandId} and "revision" = ${input.mode.expectedRevision} and "status" in (${statusList(ACTION_FROM_STATES.edit)})
+  where "idea_id" = ${input.ideaId} and "platform" = ${input.platform} and "brand_id" = ${input.brandId} and "revision" = ${input.mode.expectedRevision} and "status" in (${statusList(ACTION_FROM_STATES.edit)}) ${noPostedPartsGuard()}
   returning *
 ), rev as (
   insert into "draft_revision" ("id", "draft_id", "brand_id", "revision", "kind", "text", "thread_parts", "instruction", "created_by_user_id", "created_at")
@@ -200,6 +206,13 @@ select * from upd`);
 
   const current = await loadByIdeaPlatform();
   if (!current) return { ok: false, reason: "not_found", draft: null };
+  if (
+    current.revision === input.mode.expectedRevision &&
+    canApply("edit", current.status) &&
+    (await hasPostedParts({ brandId: input.brandId, draftId: current.id, revision: current.revision }))
+  ) {
+    return { ok: false, reason: "partly_posted", draft: current };
+  }
   return { ok: false, reason: "stale", draft: current };
 }
 

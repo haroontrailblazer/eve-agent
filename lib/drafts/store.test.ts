@@ -203,6 +203,46 @@ describe("saveGeneratedDraft", () => {
     });
   });
 
+  it("redraft refuses a thread with a posted part on the current revision (I1)", async () => {
+    mocks.execute.mockResolvedValueOnce({ rows: [rawRow({ revision: 2 })] });
+    await store.saveGeneratedDraft({ ...baseInput, mode: { expectedRevision: 1 } });
+    const text = render(mocks.execute.mock.calls[0][0]);
+    expect(text).toContain(
+      'and not exists (select 1 from "post_publication" p where p."draft_id" = "draft"."id" and p."revision" = "draft"."revision" and jsonb_array_length(p."parts") > 0)',
+    );
+    expect(text.indexOf("post_publication")).toBeLessThan(text.indexOf("returning *"));
+  });
+
+  it("redraft refused for a posted part reports partly_posted", async () => {
+    mocks.execute.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ posted: 1 }] });
+    mocks.rows.mockResolvedValueOnce([dbDraft({ revision: 1, status: "failed" })]);
+    expect(await store.saveGeneratedDraft({ ...baseInput, mode: { expectedRevision: 1 } })).toMatchObject({
+      ok: false,
+      reason: "partly_posted",
+      draft: { status: "failed" },
+    });
+    const read = new PgDialect().sqlToQuery(mocks.execute.mock.calls[1][0]);
+    expect(read.sql).toContain('from "post_publication"');
+    expect(read.params).toEqual(["d1", "b1", 1]);
+  });
+
+  it("redraft refused with no posted part stays stale, and a moved revision reads no parts", async () => {
+    mocks.execute.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [] });
+    mocks.rows.mockResolvedValueOnce([dbDraft({ revision: 1, status: "scheduled" })]);
+    expect(await store.saveGeneratedDraft({ ...baseInput, mode: { expectedRevision: 1 } })).toMatchObject({
+      ok: false,
+      reason: "stale",
+    });
+    mocks.execute.mockReset();
+    mocks.execute.mockResolvedValueOnce({ rows: [] });
+    mocks.rows.mockResolvedValueOnce([dbDraft({ revision: 4, status: "failed" })]);
+    expect(await store.saveGeneratedDraft({ ...baseInput, mode: { expectedRevision: 1 } })).toMatchObject({
+      ok: false,
+      reason: "stale",
+    });
+    expect(mocks.execute).toHaveBeenCalledTimes(1);
+  });
+
   it("redraft of a missing draft is not_found", async () => {
     mocks.execute.mockResolvedValueOnce({ rows: [] });
     mocks.rows.mockResolvedValueOnce([]);

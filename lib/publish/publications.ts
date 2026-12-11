@@ -42,6 +42,28 @@ function toPublication(row: Record<string, unknown>): PublicationRecord {
   };
 }
 
+// A where-clause guard for a write to "draft" (unaliased) that bumps or
+// prepares a new revision: it refuses while the current revision's
+// publication has a posted part. The next revision would open a fresh
+// publication and post those parts again.
+export function noPostedPartsGuard() {
+  return sql`and not exists (select 1 from "post_publication" p where p."draft_id" = "draft"."id" and p."revision" = "draft"."revision" and jsonb_array_length(p."parts") > 0)`;
+}
+
+// Whether this revision of the draft already has a posted part. Read only to
+// name the reason after a guarded write changed nothing.
+export async function hasPostedParts(input: {
+  readonly brandId: string;
+  readonly draftId: string;
+  readonly revision: number;
+}): Promise<boolean> {
+  const result = await db.execute(sql`
+select 1 as "posted" from "post_publication"
+where "draft_id" = ${input.draftId} and "brand_id" = ${input.brandId} and "revision" = ${input.revision} and jsonb_array_length("parts") > 0
+limit 1`);
+  return result.rows.length > 0;
+}
+
 export async function openPublication(input: {
   readonly brandId: string;
   readonly draftId: string;

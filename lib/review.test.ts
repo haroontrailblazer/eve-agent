@@ -317,3 +317,81 @@ describe("every write renders a brand guard", () => {
     for (const call of mocks.execute.mock.calls) expect(render(call[0])).toContain('"brand_id" = $');
   });
 });
+
+// I1: a thread with a posted part can't be edited or revised: a new revision
+// opens a fresh publication, which would post the live parts again.
+describe("partly posted threads", () => {
+  const GUARD =
+    'and not exists (select 1 from "post_publication" p where p."draft_id" = "draft"."id" and p."revision" = "draft"."revision" and jsonb_array_length(p."parts") > 0)';
+  const COPY = "Part of this thread is already live. Tap Retry to finish it, or Skip it.";
+
+  const writes = {
+    saveManualEdit: () => saveManualEdit({ brandId: "b1", draftId: "d1", expectedRevision: 2, posts: ["new"], userId: "u1" }),
+    requestRevision: () => requestRevision({ brandId: "b1", draftId: "d1", expectedRevision: 2 }),
+    completeRevision: () =>
+      completeRevision({
+        brandId: "b1",
+        draftId: "d1",
+        expectedRevision: 2,
+        hook: "h",
+        posts: ["a", "b"],
+        imagePrompt: null,
+        instruction: "shorter",
+        userId: null,
+      }),
+  } as const;
+
+  it.each(Object.keys(writes) as (keyof typeof writes)[])("%s guards on no posted part for the revision", async (name) => {
+    mocks.execute.mockResolvedValueOnce({ rows: [rawRow({ revision: 3 })] });
+    expect((await writes[name]()).ok).toBe(true);
+    const text = render(mocks.execute.mock.calls[0][0]);
+    expect(text).toContain(GUARD);
+    // The guard sits in the update's own where clause.
+    expect(text.indexOf(GUARD)).toBeGreaterThan(text.indexOf('update "draft"'));
+    expect(text.indexOf(GUARD)).toBeLessThan(text.indexOf("returning *"));
+    expect(mocks.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(Object.keys(writes) as (keyof typeof writes)[])(
+    "%s refused for a posted part reports partly_posted",
+    async (name) => {
+      mocks.execute.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ posted: 1 }] });
+      mocks.getDraftRows.mockResolvedValueOnce([draftRow({ status: "failed" })]);
+      expect(await writes[name]()).toMatchObject({ ok: false, reason: "partly_posted", draft: { status: "failed" } });
+
+      const read = new PgDialect().sqlToQuery(mocks.execute.mock.calls[1][0]);
+      expect(read.sql).toContain('from "post_publication"');
+      expect(read.sql).toContain('jsonb_array_length("parts") > 0');
+      expect(read.params).toEqual(["d1", "b1", 2]);
+    },
+  );
+
+  it("a refusal with no posted part stays invalid_state", async () => {
+    mocks.execute.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [] });
+    mocks.getDraftRows.mockResolvedValueOnce([draftRow({ status: "scheduled" })]);
+    expect(await writes.requestRevision()).toMatchObject({ ok: false, reason: "invalid_state" });
+  });
+
+  it("reads posted parts only when the draft is still on the revision, in a state edits allow", async () => {
+    mocks.execute.mockResolvedValue({ rows: [] });
+    mocks.getDraftRows.mockResolvedValueOnce([draftRow({ status: "failed", revision: 3 })]);
+    expect(await writes.saveManualEdit()).toMatchObject({ ok: false, reason: "stale" });
+    mocks.getDraftRows.mockResolvedValueOnce([draftRow({ status: "published" })]);
+    expect(await writes.saveManualEdit()).toMatchObject({ ok: false, reason: "invalid_state" });
+    mocks.getDraftRows.mockResolvedValueOnce([]);
+    expect(await writes.saveManualEdit()).toMatchObject({ ok: false, reason: "not_found" });
+    // Three writes, no reads of post_publication.
+    expect(mocks.execute).toHaveBeenCalledTimes(3);
+  });
+
+  it("approve and skip don't carry the guard", async () => {
+    mocks.execute.mockResolvedValue({ rows: [rawRow()] });
+    await approveDraft({ brandId: "b1", draftId: "d1", expectedRevision: 2, via: "web" });
+    await skipDraft({ brandId: "b1", draftId: "d1", expectedRevision: 2 });
+    for (const call of mocks.execute.mock.calls) expect(render(call[0])).not.toContain("post_publication");
+  });
+
+  it("uses the partly posted copy", () => {
+    expect(reviewFailureMessage("partly_posted")).toBe(COPY);
+  });
+});

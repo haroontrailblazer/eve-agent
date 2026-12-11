@@ -100,6 +100,8 @@ export function reviewFailureReply(input: {
   const { reason, current, revision, tapTarget } = input;
   if (!current) return { kind: "reply", text: reviewFailureMessage("not_found"), card: null };
   if (tapTarget && current.revision === revision && current.status === tapTarget) return { kind: "silent" };
+  // Whatever its state, a partly posted thread can only be retried or skipped.
+  if (reason === "partly_posted") return { kind: "reply", text: reviewFailureMessage(reason), card: null };
 
   switch (current.status) {
     case "pending_review":
