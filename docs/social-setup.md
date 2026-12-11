@@ -84,7 +84,7 @@ Two dates to know:
 
 ## QStash
 
-QStash is the clock that wakes harpy. harpy stores jobs in Postgres and asks QStash to call `/jobs/tick` when one is due. A heartbeat every 5 minutes is the safety net.
+QStash is the clock that wakes harpy. harpy stores jobs in Postgres and asks QStash to call `/jobs/tick` when one is due. A heartbeat every 5 minutes is the safety net. The tick is a Next.js route at `app/jobs/tick/route.ts`, not an eve channel, because eve publishes only `/eve/v1/**` on Vercel.
 
 1. Create an Upstash account at upstash.com and open QStash. The free tier allows 1,000 messages a day.
 2. From the QStash page, copy `QSTASH_URL` (it depends on your region), `QSTASH_TOKEN`, `QSTASH_CURRENT_SIGNING_KEY` and `QSTASH_NEXT_SIGNING_KEY`.
@@ -101,7 +101,7 @@ QStash is the clock that wakes harpy. harpy stores jobs in Postgres and asks QSt
 5. Create the heartbeat schedule, once:
 
    ```bash
-   pnpm jobs:setup
+   pnpm jobs:setup --origin https://eve-harpy.vercel.app
    ```
 
    This runs `vercel env run -e production -- node scripts/jobs-setup.mjs`. It creates the `harpy-heartbeat` schedule, which calls `https://eve-harpy.vercel.app/jobs/tick` every 5 minutes. That is about 288 messages a day. A scheduled post adds one more message when it is due.
