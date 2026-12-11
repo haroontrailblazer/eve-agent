@@ -1,5 +1,5 @@
 import { useState, type KeyboardEvent } from "react";
-import { createIdeaAction } from "@/app/actions/studio";
+import { checkCloudTurnAction, createIdeaAction } from "@/app/actions/studio";
 import { KbdHint } from "@/components/harpy/kbd-hint";
 import { showRequestError } from "@/components/harpy/show-request-error";
 import { Button } from "@/components/ui/button";
@@ -40,6 +40,13 @@ export function IdeaComposer({ refresh }: { readonly refresh: () => Promise<void
     setPending(true);
 
     try {
+      const cap = await checkCloudTurnAction();
+
+      if (!cap.allowed) {
+        showRequestError(cap.message);
+        return;
+      }
+
       const result = await createIdeaAction({
         text,
         platforms: targets.filter(isSocialPlatform),

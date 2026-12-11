@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { toast } from "sonner";
-import { retryIdeaAction, sendIdeaToWhatsAppAction } from "@/app/actions/studio";
+import { checkCloudTurnAction, retryIdeaAction, sendIdeaToWhatsAppAction } from "@/app/actions/studio";
 import { IdeaBlock } from "@/components/harpy/idea-block";
 import { showRequestError } from "@/components/harpy/show-request-error";
 import { WorkingIndicator } from "@/components/harpy/working-indicator";
@@ -51,6 +51,13 @@ export function IdeaItem({
     setRetrying(true);
 
     try {
+      const cap = await checkCloudTurnAction();
+
+      if (!cap.allowed) {
+        showRequestError(cap.message);
+        return;
+      }
+
       const result = await retryIdeaAction({ ideaId: idea.id });
 
       if (!result.ok) {

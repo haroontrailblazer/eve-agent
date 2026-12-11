@@ -1,0 +1,35 @@
+import { STUDIO_REQUEST_PREFIX } from "@/lib/studio/requests";
+
+export type EveRequestKind = "message" | "studio_message" | "other";
+
+// POST /eve/v1/session and POST /eve/v1/session/:id, with or without a service prefix.
+const SESSION_POST = /\/v1\/session(?:\/[^/]+)?\/?$/;
+
+// What a request does, for the caps. The /cancel, /compact, /clear and /reset controls
+// and the stream GET never match. A body that can't be read as JSON counts as a message:
+// only a positively identified respond-only body (inputResponses, no message) is exempt.
+export async function classifyEveRequest(request: Request): Promise<EveRequestKind> {
+  if (request.method !== "POST" || !SESSION_POST.test(new URL(request.url).pathname)) {
+    return "other";
+  }
+
+  let body: unknown;
+
+  try {
+    body = await request.clone().json();
+  } catch {
+    return "message";
+  }
+
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return "message";
+  }
+
+  const { inputResponses, message } = body as { inputResponses?: unknown; message?: unknown };
+
+  if (inputResponses !== undefined && message === undefined) {
+    return "other";
+  }
+
+  return typeof message === "string" && message.startsWith(STUDIO_REQUEST_PREFIX) ? "studio_message" : "message";
+}

@@ -1,5 +1,5 @@
 import { useId, useState, type KeyboardEvent } from "react";
-import { requestDraftRevisionAction, saveDraftEditAction } from "@/app/actions/studio";
+import { checkCloudTurnAction, requestDraftRevisionAction, saveDraftEditAction } from "@/app/actions/studio";
 import { showRequestError } from "@/components/harpy/show-request-error";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -74,6 +74,13 @@ export function DraftEditor({
     let close = false;
 
     try {
+      const cap = await checkCloudTurnAction();
+
+      if (!cap.allowed) {
+        showRequestError(cap.message);
+        return;
+      }
+
       const result = await requestDraftRevisionAction({
         draftId: draft.id,
         expectedRevision: baseRevision,

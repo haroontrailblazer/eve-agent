@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const getSession = vi.fn();
 const getBrandIdForUser = vi.fn();
+const spendDailyCap = vi.fn();
+const enforceRateLimit = vi.fn();
 
 vi.mock("@/lib/auth", () => ({
   auth: { api: { getSession: (...args: unknown[]) => getSession(...args) } },
@@ -13,6 +15,16 @@ vi.mock("@/lib/brand-access", async (importOriginal) => ({
   getBrandIdForUser: (...args: unknown[]) => getBrandIdForUser(...args),
 }));
 
+vi.mock("@/lib/caps/daily", () => ({
+  spendDailyCap: (...args: unknown[]) => spendDailyCap(...args),
+}));
+vi.mock("@/lib/rate-limit", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/rate-limit")>()),
+  enforceRateLimit: (...args: unknown[]) => enforceRateLimit(...args),
+}));
+
+import { CAP_COPY } from "@/lib/caps/limits";
+import { RateLimitError } from "@/lib/rate-limit";
 import { BrandAccessError } from "@/lib/brand-access";
 import { betterAuthEveAuth } from "@/lib/eve-auth";
 
@@ -21,7 +33,21 @@ const request = new Request("https://harpy.test/api/eve");
 beforeEach(() => {
   getSession.mockReset().mockResolvedValue({ user: { email: "a@x.com", id: "u1", name: "A" } });
   getBrandIdForUser.mockReset().mockResolvedValue("b1");
+  spendDailyCap.mockReset().mockResolvedValue({ ok: true });
+  enforceRateLimit.mockReset().mockResolvedValue(undefined);
 });
+
+function post(path: string, body: unknown) {
+  return new Request(`https://harpy.test${path}`, {
+    body: JSON.stringify(body),
+    headers: { "content-type": "application/json" },
+    method: "POST",
+  });
+}
+
+async function rejection(request: Request) {
+  return (await Promise.resolve(betterAuthEveAuth?.(request)).catch((e: unknown) => e)) as ForbiddenError;
+}
 
 describe("betterAuthEveAuth", () => {
   it("rejects with a forbidden error when the user is not approved", async () => {
@@ -45,5 +71,76 @@ describe("betterAuthEveAuth", () => {
     getSession.mockResolvedValue(null);
 
     expect(await betterAuthEveAuth?.(request)).toBeNull();
+  });
+
+  it("a message POST spends chat:send and the cloud-turn cap once", async () => {
+    await betterAuthEveAuth?.(post("/eve/v1/session", { message: "hi" }));
+
+    expect(enforceRateLimit).toHaveBeenCalledTimes(1);
+    expect(enforceRateLimit).toHaveBeenCalledWith({
+      key: "u1",
+      limit: 25,
+      prefix: "chat:send",
+      windowSeconds: 3600,
+    });
+    expect(spendDailyCap).toHaveBeenCalledTimes(1);
+    expect(spendDailyCap).toHaveBeenCalledWith({ brandId: "b1", email: "a@x.com", kind: "cloudTurns", userId: "u1" });
+  });
+
+  it("a studio_message spends only the cloud-turn cap", async () => {
+    await betterAuthEveAuth?.(post("/eve/v1/session/s1", { message: "Studio request: Draft idea i1." }));
+
+    expect(enforceRateLimit).not.toHaveBeenCalled();
+    expect(spendDailyCap).toHaveBeenCalledTimes(1);
+  });
+
+  it("GET and other POSTs spend nothing", async () => {
+    await betterAuthEveAuth?.(new Request("https://harpy.test/eve/v1/session/s1/stream"));
+    await betterAuthEveAuth?.(post("/eve/v1/session/s1/cancel", {}));
+    await betterAuthEveAuth?.(post("/eve/v1/session/s1", { inputResponses: [{ id: "a" }] }));
+
+    expect(enforceRateLimit).not.toHaveBeenCalled();
+    expect(spendDailyCap).not.toHaveBeenCalled();
+  });
+
+  it("a refused cloud turn throws ForbiddenError with code daily_cap", async () => {
+    spendDailyCap.mockResolvedValue({ ok: false, message: "x", retryAfter: 100 });
+
+    const error = await rejection(post("/eve/v1/session", { message: "hi" }));
+
+    expect(error).toBeInstanceOf(ForbiddenError);
+    expect(error.response.status).toBe(403);
+    expect(await error.response.json()).toEqual({ code: "daily_cap", error: CAP_COPY.cloudTurns, ok: false });
+  });
+
+  it("a refused hourly send throws ForbiddenError with code rate_limited and the retry time", async () => {
+    enforceRateLimit.mockRejectedValue(new RateLimitError(30));
+
+    const error = await rejection(post("/eve/v1/session/s1", { message: "hi" }));
+
+    expect(error).toBeInstanceOf(ForbiddenError);
+    expect(await error.response.json()).toEqual({
+      code: "rate_limited",
+      error: "Too many requests. Please wait a moment and try again. Retry in 30s.",
+      ok: false,
+    });
+    expect(spendDailyCap).not.toHaveBeenCalled();
+  });
+
+  it("passes the session email so the owner exemption can apply", async () => {
+    getSession.mockResolvedValue({ user: { email: "owner@x.com", id: "u9", name: "O" } });
+
+    await betterAuthEveAuth?.(post("/eve/v1/session", { message: "hi" }));
+
+    expect(spendDailyCap).toHaveBeenCalledWith(expect.objectContaining({ email: "owner@x.com" }));
+  });
+
+  it("rethrows an unexpected rate limit failure", async () => {
+    enforceRateLimit.mockRejectedValue(new Error("redis down"));
+
+    const error = await rejection(post("/eve/v1/session", { message: "hi" }));
+
+    expect(error).not.toBeInstanceOf(ForbiddenError);
+    expect(error.message).toBe("redis down");
   });
 });

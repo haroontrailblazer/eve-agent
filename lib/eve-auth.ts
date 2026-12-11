@@ -1,6 +1,11 @@
 import { type AuthFn, ForbiddenError } from "eve/channels/auth";
 import { auth } from "@/lib/auth";
 import { BrandAccessError, getBrandIdForUser } from "@/lib/brand-access";
+import { spendDailyCap } from "@/lib/caps/daily";
+import { CAP_COPY } from "@/lib/caps/limits";
+import { chatSendLimit } from "@/lib/caps/web";
+import { classifyEveRequest } from "@/lib/eve-request";
+import { RateLimitError, enforceRateLimit } from "@/lib/rate-limit";
 import { isAppConfigured } from "@/lib/setup";
 
 export const betterAuthEveAuth: AuthFn<Request> = async (request) => {
@@ -28,6 +33,30 @@ export const betterAuthEveAuth: AuthFn<Request> = async (request) => {
 
     throw error;
   });
+
+  const kind = await classifyEveRequest(request);
+
+  if (kind !== "other") {
+    if (kind === "message") {
+      await enforceRateLimit(chatSendLimit(id)).catch((error: unknown) => {
+        if (error instanceof RateLimitError) {
+          throw new ForbiddenError({
+            code: "rate_limited",
+            message: `${error.message} Retry in ${error.retryAfter}s.`,
+          });
+        }
+
+        throw error;
+      });
+    }
+
+    // The owner exemption lives inside spendDailyCap.
+    const daily = await spendDailyCap({ kind: "cloudTurns", userId: id, brandId, email });
+
+    if (!daily.ok) {
+      throw new ForbiddenError({ code: "daily_cap", message: CAP_COPY.cloudTurns });
+    }
+  }
 
   return {
     // Tools read the brand from here and never from their input.

@@ -3,6 +3,8 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { BrandAccessError, getBrandIdForUser } from "@/lib/brand-access";
+import { peekDailyCap } from "@/lib/caps/daily";
+import { CAP_COPY } from "@/lib/caps/limits";
 import { sendToWhatsAppMessage } from "@/lib/channels/view";
 import { getBrandSettings, setBrandTimezone } from "@/lib/db/brands";
 import { findWhatsAppRecipient } from "@/lib/db/channel-identities";
@@ -93,6 +95,21 @@ async function toResult(brandId: string, result: ReviewResult): Promise<StudioAc
     message: reviewFailureMessage(result.reason),
     draft: result.draft ? await toStudioDraft(brandId, result.draft) : null,
   };
+}
+
+// A courtesy check before a Studio cloud run. eve auth spends the cap when the run's message arrives.
+export async function checkCloudTurnAction(): Promise<{ allowed: true } | { allowed: false; message: string }> {
+  const ctx = await context();
+  if (!ctx.ok) return { allowed: false, message: ctx.message };
+
+  const daily = await peekDailyCap({
+    kind: "cloudTurns",
+    userId: ctx.viewer.id,
+    brandId: ctx.brandId,
+    email: ctx.viewer.email,
+  });
+
+  return daily.ok ? { allowed: true } : { allowed: false, message: CAP_COPY.cloudTurns };
 }
 
 export async function createIdeaAction(input: {
