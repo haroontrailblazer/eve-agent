@@ -18,16 +18,18 @@ function dueForRefresh(expiresAt: Date | null, now: Date): boolean {
 }
 
 // The access token to use now, refreshing it first when it is about to expire.
-// The decision uses the database row, not the caller's record, which may be
+// `force` skips the due check (token upkeep). The decision uses the database row, not the caller's record, which may be
 // stale: another process may have refreshed (and rotated the refresh token).
 export async function getAccessToken(
   account: SocialAccountRecord,
-  deps: { now: Date; provider: SocialProvider; config: SocialAppConfig; fetch?: typeof fetch },
+  deps: { now: Date; provider: SocialProvider; config: SocialAppConfig; fetch?: typeof fetch; force?: boolean },
 ): Promise<string> {
   const { provider } = deps;
   const first = await readStored(account.id);
 
-  if (!provider.refresh || !dueForRefresh(first.accessExpiresAt, deps.now)) {
+  const force = deps.force === true;
+
+  if (!provider.refresh || (!force && !dueForRefresh(first.accessExpiresAt, deps.now))) {
     return first.accessToken;
   }
 
@@ -43,7 +45,15 @@ export async function getAccessToken(
   try {
     // Re-read under the lock: a refresh may have finished since the first read.
     const stored = await readStored(account.id);
-    if (!dueForRefresh(stored.accessExpiresAt, deps.now)) return stored.accessToken;
+    if (force) {
+      // Forced refresh: skip the due check, but if another process refreshed
+      // since the caller loaded its record, keep that token (X rotates refresh
+      // tokens, so a second refresh would waste the new one).
+      const storedAt = stored.tokensUpdatedAt?.getTime() ?? 0;
+      if (storedAt > account.tokensUpdatedAt.getTime()) return stored.accessToken;
+    } else if (!dueForRefresh(stored.accessExpiresAt, deps.now)) {
+      return stored.accessToken;
+    }
 
     const fresh = await provider.refresh({
       config: deps.config,

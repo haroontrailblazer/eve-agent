@@ -142,6 +142,47 @@ describe("getAccessToken", () => {
     expect(mocks.del).toHaveBeenCalled();
   });
 
+  it("force refreshes a token that is not due", async () => {
+    const refresh = vi.fn().mockResolvedValue(fresh);
+    mocks.saveRefreshedTokens.mockResolvedValue(true);
+    const token = await getAccessToken(account(minutes(600)), {
+      now: NOW,
+      provider: provider(refresh),
+      config,
+      force: true,
+    });
+    expect(token).toBe("fresh");
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(mocks.set).toHaveBeenCalledWith("social:refresh:a1", "1", { nx: true, ex: 30 });
+    expect(mocks.del).toHaveBeenCalled();
+  });
+
+  it("force does not refresh when the stored row is newer than the caller's record", async () => {
+    const stale = account(minutes(600));
+    mocks.readAccountTokens.mockResolvedValue(
+      dbRow(minutes(600), { accessToken: "rotated", tokensUpdatedAt: new Date("2026-11-30T00:00:00.000Z") }),
+    );
+    const refresh = vi.fn();
+    const token = await getAccessToken(stale, { now: NOW, provider: provider(refresh), config, force: true });
+    expect(token).toBe("rotated");
+    expect(refresh).not.toHaveBeenCalled();
+    expect(mocks.saveRefreshedTokens).not.toHaveBeenCalled();
+    expect(mocks.del).toHaveBeenCalled();
+  });
+
+  it("force with a lock held by another process returns the stored token", async () => {
+    mocks.set.mockResolvedValue(null);
+    const refresh = vi.fn();
+    const token = await getAccessToken(account(minutes(600)), {
+      now: NOW,
+      provider: provider(refresh),
+      config,
+      force: true,
+    });
+    expect(token).toBe("stored");
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
   it("compares and swaps against the freshly read timestamp", async () => {
     const stale = account(minutes(2));
     const dbStamp = new Date("2026-11-20T00:00:00.000Z");
