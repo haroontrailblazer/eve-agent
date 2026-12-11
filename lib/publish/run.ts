@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import type { DraftRecord } from "@/lib/drafts/records";
 import { getDraft } from "@/lib/drafts/store";
+import type { SocialPlatform } from "@/lib/drafts/types";
 import { enqueueJob } from "@/lib/jobs/store";
 import type { JobOutcome, JobRecord } from "@/lib/jobs/types";
 import { PLATFORMS } from "@/lib/platforms";
@@ -29,10 +30,10 @@ import type { PublishedPart, SocialAccountRecord } from "@/lib/social/types";
 // Delivery is at-least-once (a job can run again after its lease expires), so
 // every step here must be safe to repeat. Two things make it so: the conditional
 // draft updates (only the run that moves a draft from scheduled to publishing
-// posts anything), and the post_publication row for the draft revision, which
-// records each posted part so a later run resumes after it and never sends it
-// again. A send whose outcome is unknown is checked with the provider before
-// anything is sent again.
+// posts anything or fails it), and the post_publication row for the draft
+// revision, which records each posted part so a later run resumes after it and
+// never sends it again. A send whose outcome is unknown is checked with the
+// provider before anything is sent again.
 
 export const PUBLISHES_PER_DAY = 25;
 export const PUBLISH_RETRY_DELAYS_MS = [60_000, 300_000, 900_000] as const;
@@ -47,6 +48,8 @@ const REVISION_WAIT_MS = 120_000;
 const RESUME_MS = 5_000;
 const PUBLISHED_NOTICE_DELAY_MS = 60_000;
 const PUBLISHED_WINDOW_MS = 120_000;
+// Platforms whose checkPart can find a post. LinkedIn's always answers unknown.
+const CHECKABLE: ReadonlySet<SocialPlatform> = new Set(["x", "threads"]);
 
 export type PublishDeps = {
   readonly provider?: SocialProvider;
@@ -60,6 +63,9 @@ type Run = {
   readonly draft: DraftRecord;
   readonly label: string;
   readonly clock: () => Date;
+  // More than a day past scheduled_at: retryable token and check errors stop
+  // retrying and tell the owner.
+  readonly overdue: boolean;
   account: SocialAccountRecord | null;
   publication: PublicationRecord | null;
   // True while the part in flight may have been posted: a send began (or an
@@ -128,13 +134,17 @@ async function completePublish(run: Run, parts: readonly PublishedPart[]): Promi
   return DONE;
 }
 
+// Every failure comes after this run's claim, so it guards on 'publishing': a
+// run that lost the claim can never fail the winner's draft. Nothing else is
+// written unless the draft row changed.
 async function failDraft(run: Run, message: string): Promise<JobOutcome> {
   const { draft } = run;
   const failedAt = run.clock();
   const result = await db.execute(sql`
 update "draft" set "status" = 'failed', "error" = ${message}, "updated_at" = now()
-where "id" = ${draft.id} and "brand_id" = ${draft.brandId} and "revision" = ${draft.revision} and "status" in ('publishing', 'scheduled')
+where "id" = ${draft.id} and "brand_id" = ${draft.brandId} and "revision" = ${draft.revision} and "status" = 'publishing'
 returning *`);
+  if (result.rows.length === 0) return DONE;
   // An unresolved part stays ambiguous, so a Retry checks it before sending.
   // The attempt count resets, so a Retry gets a fresh budget.
   if (run.publication) {
@@ -142,15 +152,13 @@ returning *`);
       resetAttempts: true,
     });
   }
-  if (result.rows.length > 0) {
-    await enqueueJob({
-      brandId: draft.brandId,
-      kind: "notify_failed",
-      payload: { draftId: draft.id, revision: draft.revision },
-      runAt: failedAt,
-      dedupeKey: `failed:${draft.id}:${draft.revision}:${failedAt.getTime()}`,
-    });
-  }
+  await enqueueJob({
+    brandId: draft.brandId,
+    kind: "notify_failed",
+    payload: { draftId: draft.id, revision: draft.revision },
+    runAt: failedAt,
+    dedupeKey: `failed:${draft.id}:${draft.revision}:${failedAt.getTime()}`,
+  });
   return DONE;
 }
 
@@ -194,8 +202,10 @@ async function settleError(run: Run, error: unknown, attempts: number, phase: Ph
   }
   if (kind === "ambiguous" && phase === "send") {
     if (attempts >= MAX_PART_ATTEMPTS) {
-      // Three sends never confirmed: the owner checks the profile, so a Retry sends again.
-      run.unresolved = false;
+      // Three sends never confirmed. X and Threads can check, so the part stays
+      // unresolved and a Retry checks first. LinkedIn can't: the owner checks
+      // the profile, so a Retry sends again.
+      if (!CHECKABLE.has(run.draft.platform)) run.unresolved = false;
       return failDraft(run, PUBLISH_FAILURE.unknownOutcome(run.label));
     }
     if (run.publication) await finishPublication(run.publication.id, "ambiguous", message);
@@ -204,6 +214,14 @@ async function settleError(run: Run, error: unknown, attempts: number, phase: Ph
   }
 
   // retryable, or anything else
+  if (phase !== "send" && run.overdue) {
+    // Still failing a day late: tell the owner instead of retrying forever.
+    // A token error leaves the account as it is and sends no reconnect notice.
+    return failDraft(
+      run,
+      phase === "token" ? PUBLISH_FAILURE.reconnect(run.label) : PUBLISH_FAILURE.unknownOutcome(run.label),
+    );
+  }
   if (attempts >= MAX_PART_ATTEMPTS) return failDraft(run, PUBLISH_FAILURE.generic(run.label, detailOf(known)));
   if (phase === "send" && !run.unresolved && run.publication) {
     // Marks the try finished, so the next run sends without a check.
@@ -244,29 +262,18 @@ export async function runPublishJob(
     draft,
     label: PLATFORMS[draft.platform].label,
     clock,
+    overdue: scheduledMs !== null && now.getTime() - scheduledMs > DAY_MS,
     account: null,
     publication: null,
     unresolved: false,
   };
 
-  // 2. The daily limit.
-  if ((await countSentSince(brandId, new Date(now.getTime() - DAY_MS))) >= PUBLISHES_PER_DAY) {
-    return failDraft(run, PUBLISH_FAILURE.dailyLimit);
-  }
-
-  // 3. The account.
-  const account = await getSocialAccount(brandId, draft.platform);
-  const config = getSocialAppConfig(draft.platform);
-  if (!account || account.status === "revoked" || !config) {
-    return failDraft(run, PUBLISH_FAILURE.notConnected(run.label));
-  }
-  if (account.status !== "active") return failDraft(run, PUBLISH_FAILURE.reconnect(run.label));
-  run.account = account;
-
-  // 4. Claim.
+  // 2. Claim. Every check that can fail the draft comes after this, so a run
+  // that loses the claim changes nothing.
   if (!(await claimDraft(draft))) return DONE;
 
-  // 5. The publication row for this revision.
+  // 3. The publication row for this revision. One already sent only needs the
+  // draft marked published, whatever the limit or the account says now.
   const publication = await openPublication({ brandId, draftId, revision, platform: draft.platform });
   run.publication = publication;
   if (publication.status === "sent") return completePublish(run, publication.parts);
@@ -274,6 +281,24 @@ export async function runPublishJob(
   // fresh row, or one whose last part was recorded, is sending with 0 attempts.
   run.unresolved =
     publication.status === "ambiguous" || (publication.status === "sending" && publication.attempts > 0);
+
+  // 4. The daily limit, unless this post already has parts out: it passed the
+  // limit when it started, and stopping now would leave half a thread.
+  if (
+    publication.parts.length === 0 &&
+    (await countSentSince(brandId, new Date(now.getTime() - DAY_MS))) >= PUBLISHES_PER_DAY
+  ) {
+    return failDraft(run, PUBLISH_FAILURE.dailyLimit);
+  }
+
+  // 5. The account. A resume needs one too.
+  const account = await getSocialAccount(brandId, draft.platform);
+  const config = getSocialAppConfig(draft.platform);
+  if (!account || account.status === "revoked" || !config) {
+    return failDraft(run, PUBLISH_FAILURE.notConnected(run.label));
+  }
+  if (account.status !== "active") return failDraft(run, PUBLISH_FAILURE.reconnect(run.label));
+  run.account = account;
 
   // 6. The access token.
   const provider = deps.provider ?? getProvider(draft.platform);

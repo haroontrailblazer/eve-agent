@@ -167,36 +167,34 @@ function publicationById(id: string): FakePublication {
   return found;
 }
 
+// Applies a draft update only when the draft's status is one its where clause
+// allows, so the tests exercise the real status guards.
 async function fakeExecute(query: unknown) {
   const q = render(query);
   store.queries.push(q);
   const draft = [...store.drafts.values()].find((d) => q.params.includes(d.id));
   if (!draft || !q.params.includes(draft.revision)) return { rows: [] };
-  if (q.sql.includes(`set "status" = 'publishing'`)) {
-    if (draft.status !== "scheduled") return { rows: [] };
-    draft.status = "publishing";
-    return { rows: [{ id: draft.id }] };
+  const allowed = [...q.sql.slice(q.sql.lastIndexOf("where")).matchAll(/'(\w+)'/g)].map((m) => m[1]);
+  if (!allowed.includes(draft.status)) return { rows: [] };
+  const target = /set "status" = '(\w+)'/.exec(q.sql)?.[1];
+  switch (target) {
+    case "publishing":
+    case "scheduled":
+      draft.status = target;
+      return { rows: [{ id: draft.id }] };
+    case "published":
+      draft.status = "published";
+      draft.externalPostId = String(q.params[0]);
+      draft.externalUrl = q.params[1] === null ? null : String(q.params[1]);
+      draft.error = null;
+      return { rows: [{ id: draft.id }] };
+    case "failed":
+      draft.status = "failed";
+      draft.error = String(q.params[0]);
+      return { rows: [{ id: draft.id }] };
+    default:
+      throw new Error(`unexpected query: ${q.sql}`);
   }
-  if (q.sql.includes(`set "status" = 'published'`)) {
-    if (draft.status !== "publishing") return { rows: [] };
-    draft.status = "published";
-    draft.externalPostId = String(q.params[0]);
-    draft.externalUrl = q.params[1] === null ? null : String(q.params[1]);
-    draft.error = null;
-    return { rows: [{ id: draft.id }] };
-  }
-  if (q.sql.includes(`set "status" = 'failed'`)) {
-    if (draft.status !== "publishing" && draft.status !== "scheduled") return { rows: [] };
-    draft.status = "failed";
-    draft.error = String(q.params[0]);
-    return { rows: [{ id: draft.id }] };
-  }
-  if (q.sql.includes(`set "status" = 'scheduled'`)) {
-    if (draft.status !== "publishing") return { rows: [] };
-    draft.status = "scheduled";
-    return { rows: [{ id: draft.id }] };
-  }
-  throw new Error(`unexpected query: ${q.sql}`);
 }
 
 function installStore() {
@@ -367,7 +365,7 @@ describe("runPublishJob: loading the draft", () => {
   });
 });
 
-describe("runPublishJob: before claiming", () => {
+describe("runPublishJob: claim and checks", () => {
   it("fails the 26th post in 24 hours with the daily-limit copy and enqueues notify_failed", async () => {
     addDraft();
     store.sentToday = 25;
@@ -376,6 +374,9 @@ describe("runPublishJob: before claiming", () => {
 
     expect(mocks.countSentSince).toHaveBeenCalledWith("b1", at(-24 * 3_600_000));
     expect(draftOf()).toMatchObject({ status: "failed", error: COPY.dailyLimit });
+    const failed = store.queries.find((q) => q.sql.includes(`set "status" = 'failed'`));
+    expect(failed?.sql).toContain(`and "status" = 'publishing'`);
+    expect(failed?.sql).not.toContain("'scheduled'");
     expect(enqueued("notify_failed")).toEqual([
       {
         brandId: "b1",
@@ -385,7 +386,7 @@ describe("runPublishJob: before claiming", () => {
         dedupeKey: `failed:d1:3:${NOW.getTime()}`,
       },
     ]);
-    expect(claims()).toHaveLength(0);
+    expect(claims()).toHaveLength(1);
     expect(provider.publishPart).not.toHaveBeenCalled();
   });
 
@@ -413,6 +414,68 @@ describe("runPublishJob: before claiming", () => {
     expect(draftOf()).toMatchObject({ status: "failed", error: COPY.reconnect });
     expect(mocks.markAccountNeedsReauth).not.toHaveBeenCalled();
     expect(enqueued("notify_reconnect")).toHaveLength(0);
+  });
+
+  it("fails nothing when another run holds the draft, even at the daily limit with no account (R11)", async () => {
+    const draft = addDraft();
+    mocks.getDraft.mockResolvedValueOnce({ ...draft });
+    draft.status = "publishing";
+    store.sentToday = 25;
+    mocks.getSocialAccount.mockResolvedValue(null);
+
+    expect(await runPublishJob(job(), NOW, deps(fakeProvider()))).toEqual({ kind: "done" });
+
+    expect(draftOf()).toMatchObject({ status: "publishing", error: null });
+    expect(store.queries.filter((q) => q.sql.includes(`'failed'`))).toHaveLength(0);
+    expect(mocks.enqueueJob).not.toHaveBeenCalled();
+    expect(mocks.finishPublication).not.toHaveBeenCalled();
+    expect(mocks.countSentSince).not.toHaveBeenCalled();
+  });
+
+  it("writes nothing more when the failing update finds the draft already moved (R11)", async () => {
+    addDraft();
+    const provider = fakeProvider();
+    provider.publishPart.mockImplementationOnce(async () => {
+      // Stuck recovery took the draft back meanwhile.
+      draftOf().status = "scheduled";
+      throw new ProviderError({ kind: "permanent", status: 403, detail: "Forbidden" });
+    });
+
+    expect(await runPublishJob(job(), NOW, deps(provider))).toEqual({ kind: "done" });
+
+    expect(draftOf()).toMatchObject({ status: "scheduled", error: null });
+    expect(mocks.finishPublication).not.toHaveBeenCalled();
+    expect(enqueued("notify_failed")).toHaveLength(0);
+  });
+
+  it("marks a sent publication published even at the daily limit with no account (R12)", async () => {
+    addDraft({ posts: ["one", "two"] });
+    addPublication("d1", 3, {
+      status: "sent",
+      parts: [
+        { index: 0, postId: "t0", url: "https://x.com/me/status/t0" },
+        { index: 1, postId: "t1", url: "https://x.com/me/status/t1" },
+      ],
+    });
+    store.sentToday = 25;
+    mocks.getSocialAccount.mockResolvedValue(null);
+
+    expect(await runPublishJob(job(), NOW, deps(fakeProvider()))).toEqual({ kind: "done" });
+    expect(draftOf()).toMatchObject({ status: "published", externalPostId: "t0" });
+    expect(enqueued("notify_failed")).toHaveLength(0);
+  });
+
+  it("finishes a half-posted thread with the brand at the daily limit (R12)", async () => {
+    addDraft({ posts: ["one", "two"] });
+    addPublication("d1", 3, { parts: [{ index: 0, postId: "t0", url: "https://x.com/me/status/t0" }] });
+    store.sentToday = 25;
+    const provider = fakeProvider();
+
+    expect(await runPublishJob(job(), NOW, deps(provider))).toEqual({ kind: "done" });
+    expect(provider.publishPart).toHaveBeenCalledTimes(1);
+    expect(provider.publishPart.mock.calls[0]?.[0]).toMatchObject({ text: "two", replyToPostId: "t0" });
+    expect(draftOf().status).toBe("published");
+    expect(mocks.countSentSince).not.toHaveBeenCalled();
   });
 
   it("returns done without opening a publication when another run claimed the draft", async () => {
@@ -699,7 +762,7 @@ describe("runPublishJob: provider errors", () => {
     expect(draftOf().status).toBe("published");
   });
 
-  it("gives up with unknownOutcome after a third ambiguous send", async () => {
+  it("gives up with unknownOutcome after a third ambiguous X send, and checks first on Retry (R13)", async () => {
     addDraft();
     const provider = fakeProvider("x", [ambiguous(), ambiguous(), ambiguous()]);
     await runPublishJob(job(), NOW, deps(provider));
@@ -707,6 +770,26 @@ describe("runPublishJob: provider errors", () => {
     expect(await runPublishJob(job(), NOW, deps(provider))).toEqual({ kind: "done" });
     expect(provider.publishPart).toHaveBeenCalledTimes(3);
     expect(draftOf()).toMatchObject({ status: "failed", error: COPY.unknownX });
+    expect(publication().status).toBe("ambiguous");
+
+    draftOf().status = "scheduled";
+    provider.checkPart.mockClear();
+    expect(await runPublishJob(job(), NOW, deps(provider))).toEqual({ kind: "done" });
+    expect(provider.checkPart).toHaveBeenCalledTimes(1);
+    expect(provider.publishPart).toHaveBeenCalledTimes(4);
+    const checked = provider.checkPart.mock.invocationCallOrder[0] ?? Infinity;
+    expect(checked).toBeLessThan(provider.publishPart.mock.invocationCallOrder[3] ?? -1);
+    expect(draftOf().status).toBe("published");
+  });
+
+  it("marks a third ambiguous LinkedIn send failed, so Retry sends without a check (R13)", async () => {
+    addDraft({ platform: "linkedin", text: "hello", posts: ["hello"] });
+    mocks.getSocialAccount.mockResolvedValue({ ...ACCOUNT, platform: "linkedin" });
+    addPublication("d1", 3, { status: "failed", attempts: 2 });
+    const provider = fakeProvider("linkedin", [ambiguous()]);
+    expect(await runPublishJob(job(), NOW, deps(provider))).toEqual({ kind: "done" });
+    expect(draftOf()).toMatchObject({ status: "failed", error: COPY.unknownLinkedIn });
+    expect(publication().status).toBe("failed");
   });
 
   it("fails a LinkedIn post whose ambiguous send can't be checked with unknownOutcome", async () => {
@@ -745,6 +828,53 @@ describe("runPublishJob: provider errors", () => {
     expect(await runPublishJob(job(), NOW, deps(provider))).toEqual({ kind: "done" });
     expect(provider.checkPart).toHaveBeenCalledTimes(1);
     expect(draftOf().status).toBe("published");
+  });
+
+  it("fails a token error still retryable a day late with the reconnect copy, without touching the account (R14)", async () => {
+    addDraft({ scheduledAt: at(-60_000).toISOString() });
+    mocks.getAccessToken.mockRejectedValue(retryable("Bad Gateway"));
+    expect(await runPublishJob(job(), NOW, deps(fakeProvider()))).toMatchObject({ kind: "retry", at: at(60_000) });
+    expect(draftOf().status).toBe("scheduled");
+
+    draftOf().scheduledAt = at(-25 * 3_600_000).toISOString();
+    expect(await runPublishJob(job(), NOW, deps(fakeProvider()))).toEqual({ kind: "done" });
+    expect(draftOf()).toMatchObject({ status: "failed", error: COPY.reconnect });
+    expect(mocks.markAccountNeedsReauth).not.toHaveBeenCalled();
+    expect(enqueued("notify_reconnect")).toHaveLength(0);
+    expect(enqueued("notify_failed")).toHaveLength(1);
+  });
+
+  it("fails a check still retryable a day late with unknownOutcome (R14)", async () => {
+    addDraft({ scheduledAt: at(-60_000).toISOString() });
+    const provider = fakeProvider("x", [ambiguous()]);
+    await runPublishJob(job(), NOW, deps(provider));
+    provider.checkPart.mockRejectedValue(retryable("Service Unavailable"));
+    expect(await runPublishJob(job(), NOW, deps(provider))).toMatchObject({ kind: "retry" });
+    expect(draftOf().status).toBe("scheduled");
+
+    draftOf().scheduledAt = at(-25 * 3_600_000).toISOString();
+    expect(await runPublishJob(job(), NOW, deps(provider))).toEqual({ kind: "done" });
+    expect(draftOf()).toMatchObject({ status: "failed", error: COPY.unknownX });
+    expect(provider.publishPart).toHaveBeenCalledTimes(1);
+    expect(publication().status).toBe("ambiguous");
+  });
+
+  it("rejects when recordPart fails after a post, leaving the part to be checked next run (R10)", async () => {
+    addDraft();
+    const provider = fakeProvider();
+    mocks.recordPart.mockRejectedValueOnce(new Error("db blip"));
+
+    await expect(runPublishJob(job(), NOW, deps(provider))).rejects.toThrow("db blip");
+    expect(publication()).toMatchObject({ status: "sending", attempts: 1, parts: [] });
+    expect(draftOf().status).toBe("publishing");
+
+    // Stuck recovery puts the draft back; the next run checks before sending.
+    draftOf().status = "scheduled";
+    provider.checkPart.mockResolvedValue({ kind: "published", postId: "id-one", url: null });
+    expect(await runPublishJob(job(), NOW, deps(provider))).toEqual({ kind: "done" });
+    expect(provider.checkPart).toHaveBeenCalledTimes(1);
+    expect(provider.publishPart).toHaveBeenCalledTimes(1);
+    expect(draftOf()).toMatchObject({ status: "published", externalPostId: "id-one" });
   });
 
   it("fails a permanent error with the provider's detail", async () => {
