@@ -18,6 +18,8 @@
     "start": "next start",
     "typecheck": "next typegen && tsgo --noEmit -p tsconfig.json",
     "evals": "eve eval",
+    "jobs:setup": "vercel env run -e production -- node scripts/jobs-setup.mjs",
+    "jobs:tick": "node scripts/jobs-tick.mjs",
     "eve:build": "eve build",
     "eve:dev": "eve dev",
     "test": "vitest run",
