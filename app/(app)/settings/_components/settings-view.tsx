@@ -19,6 +19,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { authClient } from "@/lib/auth-client";
 import type { SkillSummary } from "@/lib/skills/catalog";
 import { parseThemePreference, type ThemePreference } from "@/lib/theme";
+import { LocalWriterCard } from "./local-writer-card";
 
 export function SettingsView() {
   return (
@@ -32,6 +33,9 @@ export function SettingsView() {
       <Section title="Time zone">
         <TimeZoneRow />
       </Section>
+      <Section id="local-writer" title="Local writer">
+        <LocalWriterCard />
+      </Section>
       <Section title="Skills">
         <SkillsList />
       </Section>
@@ -39,9 +43,17 @@ export function SettingsView() {
   );
 }
 
-function Section({ children, title }: { readonly title: string; readonly children: ReactNode }) {
+function Section({
+  children,
+  id,
+  title,
+}: {
+  readonly id?: string;
+  readonly title: string;
+  readonly children: ReactNode;
+}) {
   return (
-    <section className="flex flex-col gap-3">
+    <section className="flex flex-col gap-3" id={id}>
       <h2 className="text-heading text-foreground">{title}</h2>
       {children}
     </section>
