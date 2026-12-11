@@ -61,6 +61,8 @@ function draft(overrides: Partial<DraftRecord> = {}): DraftRecord {
     notes: "",
     revisionRequestedAt: null,
     externalUrl: null,
+    publishedAt: null,
+    error: null,
     createdAt: "2026-12-11T09:00:00.000Z",
     updatedAt: "2026-12-11T09:00:00.000Z",
     ...overrides,

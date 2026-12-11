@@ -100,6 +100,8 @@ function record(overrides: Partial<DraftRecord> = {}): DraftRecord {
     notes: "",
     revisionRequestedAt: null,
     externalUrl: null,
+    publishedAt: null,
+    error: null,
     createdAt: NOW,
     updatedAt: NOW,
     ...overrides,

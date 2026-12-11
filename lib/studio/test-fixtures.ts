@@ -21,6 +21,8 @@ export function studioDraft(overrides: Partial<StudioDraft> = {}): StudioDraft {
     notes: "",
     revisionRequestedAt: null,
     externalUrl: null,
+    publishedAt: null,
+    error: null,
     createdAt: "2026-10-24T08:00:00.000Z",
     updatedAt: "2026-10-24T08:00:00.000Z",
   };

@@ -1,14 +1,17 @@
+import type { ReactNode } from "react";
 import { useCallback, useRef, useState } from "react";
+import { toast } from "sonner";
+import { retryDraftAction } from "@/app/actions/calendar";
 import { approveDraftAction, restoreDraftAction, skipDraftAction } from "@/app/actions/studio";
 import { DraftCard } from "@/components/harpy/draft-card";
 import { showRequestError } from "@/components/harpy/show-request-error";
 import { canApply, toDisplayStatus } from "@/lib/drafts/state";
 import type { StudioDraft as StudioDraftRecord } from "@/lib/studio/types";
-import { canReview, draftMeta, draftWarnings, isRevising } from "@/lib/studio/view-model";
+import { Button } from "@/components/ui/button";
+import { canReview, draftMeta, draftWarnings, formatLocalTime, isRevising } from "@/lib/studio/view-model";
+import { PLATFORMS } from "@/lib/platforms";
 import { DraftEditor } from "./draft-editor";
 import { STUDIO_ACTION_FAILED_MESSAGE } from "./use-studio-snapshot";
-
-const APPROVED_NOTICE = "Approved. It waits here until publishing is set up.";
 
 export type DraftReview = "approve" | "skip" | "restore";
 
@@ -44,6 +47,8 @@ export function useDraftReview(refresh: () => Promise<void>) {
 
         if (!result.ok) {
           showRequestError(result.message);
+        } else if (action === "approve" && result.message) {
+          toast.success(result.message);
         }
       } catch {
         showRequestError(STUDIO_ACTION_FAILED_MESSAGE);
@@ -96,7 +101,6 @@ export function StudioDraft({
         isSelected={isSelected}
         isWorking={isRevising(draft, now)}
         meta={draftMeta(draft, timezone)}
-        notice={draft.status === "approved" ? APPROVED_NOTICE : undefined}
         onApprove={allows("approve") ? () => onReview("approve") : undefined}
         onEdit={allows("edit") ? () => onEditChange(true) : undefined}
         onRestore={allows("restore") ? () => onReview("restore") : undefined}
@@ -108,6 +112,71 @@ export function StudioDraft({
       >
         {editing ? <DraftEditor draft={draft} onClose={() => onEditChange(false)} refresh={refresh} /> : undefined}
       </DraftCard>
+      <PublishStatus draft={draft} refresh={refresh} timezone={timezone} />
+    </div>
+  );
+}
+
+// Where a draft stands in publishing, under its card.
+function PublishStatus({
+  draft,
+  refresh,
+  timezone,
+}: {
+  readonly draft: StudioDraftRecord;
+  readonly timezone: string;
+  readonly refresh: () => Promise<void>;
+}) {
+  const [retrying, setRetrying] = useState(false);
+  const label = PLATFORMS[draft.platform].label;
+
+  async function retry() {
+    if (retrying) return;
+    setRetrying(true);
+    try {
+      const result = await retryDraftAction({ draftId: draft.id, expectedRevision: draft.revision });
+      if (result.ok) toast.success(result.message);
+      else showRequestError(result.message);
+    } catch {
+      showRequestError(STUDIO_ACTION_FAILED_MESSAGE);
+    } finally {
+      await refresh();
+      setRetrying(false);
+    }
+  }
+
+  let line: ReactNode = null;
+  if (draft.status === "scheduled" || draft.status === "publishing") {
+    if (draft.scheduledAt) line = `Scheduled · ${formatLocalTime(draft.scheduledAt, timezone)}`;
+  } else if (draft.status === "published") {
+    line = (
+      <>
+        Posted ·{" "}
+        {draft.externalUrl ? (
+          <a className="text-foreground underline underline-offset-4" href={draft.externalUrl} rel="noreferrer" target="_blank">
+            View post
+          </a>
+        ) : (
+          "View post"
+        )}
+      </>
+    );
+  } else if (draft.status === "failed") {
+    line = `Couldn't post · ${draft.error ?? "Something went wrong."}`;
+  } else if (draft.status === "approved") {
+    line = `Waiting for ${label} to be connected`;
+  }
+
+  if (!line) return null;
+
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-2 px-1 text-small text-muted-foreground">
+      <span>{line}</span>
+      {draft.status === "failed" ? (
+        <Button disabled={retrying} onClick={retry} size="sm" type="button" variant="outline">
+          Retry
+        </Button>
+      ) : null}
     </div>
   );
 }

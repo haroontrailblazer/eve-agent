@@ -124,6 +124,7 @@ function addDraft(overrides: Partial<FakeDraft> = {}): FakeDraft {
     notes: "",
     revisionRequestedAt: null,
     externalUrl: null,
+    publishedAt: null,
     createdAt: STARTED.toISOString(),
     updatedAt: STARTED.toISOString(),
     error: null,
