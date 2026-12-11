@@ -1,4 +1,4 @@
-import { ProviderError, requestJson } from "@/lib/social/http";
+import { ProviderError, type ProviderErrorKind, requestJson } from "@/lib/social/http";
 import type { SocialAppConfig } from "@/lib/social/config";
 import type { SocialProvider } from "@/lib/social/provider";
 import type { ProviderTokens } from "@/lib/social/types";
@@ -30,6 +30,15 @@ function normalize(text: string): string {
 }
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+// Meta answers an expired, revoked or otherwise invalid token with
+// OAuthException code 190, usually as a 400: only a new sign-in fixes it.
+function graphErrorKind(_status: number, body: unknown): ProviderErrorKind | null {
+  return record(record(body).error).code === 190 ? "auth" : null;
+}
+function graphJson(url: string, init: Parameters<typeof requestJson>[1]) {
+  return requestJson(url, { ...init, classify: graphErrorKind });
+}
+
 function toTokens(body: unknown, now: Date): ProviderTokens {
   const data = record(body);
   const accessToken = str(data.access_token);
@@ -47,7 +56,7 @@ function toTokens(body: unknown, now: Date): ProviderTokens {
 }
 
 async function pollContainer(accessToken: string, containerId: string, fetchImpl?: typeof fetch) {
-  const { body } = await requestJson(`${API}/${containerId}?${qs({ fields: "status,error_message" })}`, {
+  const { body } = await graphJson(`${API}/${containerId}?${qs({ fields: "status,error_message" })}`, {
     headers: bearer(accessToken),
     fetch: fetchImpl,
   });
@@ -104,7 +113,7 @@ export const threadsProvider: SocialProvider = {
   },
 
   async exchangeCode({ config, code, redirectUri, now, fetch: fetchImpl }) {
-    const { body: short } = await requestJson(`${GRAPH}/oauth/access_token`, {
+    const { body: short } = await graphJson(`${GRAPH}/oauth/access_token`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: qs({
@@ -121,7 +130,7 @@ export const threadsProvider: SocialProvider = {
       throw new ProviderError({ kind: "permanent", status: null, detail: "Threads returned no access token." });
     }
     // The secret travels in the query string here; requestJson errors never carry the URL.
-    const { body: long } = await requestJson(
+    const { body: long } = await graphJson(
       `${GRAPH}/access_token?${qs({ grant_type: "th_exchange_token", client_secret: config.clientSecret, access_token: shortToken })}`,
       { fetch: fetchImpl },
     );
@@ -129,7 +138,7 @@ export const threadsProvider: SocialProvider = {
   },
 
   async refresh({ accessToken, now, fetch: fetchImpl }: { config: SocialAppConfig; accessToken: string; now: Date; fetch?: typeof fetch }) {
-    const { body } = await requestJson(
+    const { body } = await graphJson(
       `${GRAPH}/refresh_access_token?${qs({ grant_type: "th_refresh_token", access_token: accessToken })}`,
       { fetch: fetchImpl },
     );
@@ -137,7 +146,7 @@ export const threadsProvider: SocialProvider = {
   },
 
   async fetchProfile({ accessToken, fetch: fetchImpl }) {
-    const { body } = await requestJson(`${API}/me?${qs({ fields: "id,username" })}`, {
+    const { body } = await graphJson(`${API}/me?${qs({ fields: "id,username" })}`, {
       headers: bearer(accessToken),
       fetch: fetchImpl,
     });
@@ -155,7 +164,7 @@ export const threadsProvider: SocialProvider = {
     if (images.length > 0) params.image_url = images[0].url;
     if (replyToPostId) params.reply_to_id = replyToPostId;
 
-    const { body: created } = await requestJson(`${API}/${account.externalUserId}/threads`, {
+    const { body: created } = await graphJson(`${API}/${account.externalUserId}/threads`, {
       method: "POST",
       headers: { ...bearer(accessToken), "Content-Type": "application/x-www-form-urlencoded" },
       body: qs(params),
@@ -179,7 +188,7 @@ export const threadsProvider: SocialProvider = {
       throw new ProviderError({ kind: "retryable", status: null, detail: "Threads was still preparing the post." });
     }
 
-    const { body: published } = await requestJson(`${API}/${account.externalUserId}/threads_publish`, {
+    const { body: published } = await graphJson(`${API}/${account.externalUserId}/threads_publish`, {
       method: "POST",
       headers: { ...bearer(accessToken), "Content-Type": "application/x-www-form-urlencoded" },
       body: qs({ creation_id: containerId }),
@@ -192,7 +201,7 @@ export const threadsProvider: SocialProvider = {
     }
     let url: string | null = null;
     try {
-      const { body } = await requestJson(`${API}/${mediaId}?${qs({ fields: "permalink" })}`, {
+      const { body } = await graphJson(`${API}/${mediaId}?${qs({ fields: "permalink" })}`, {
         headers: bearer(accessToken),
         fetch: fetchImpl,
       });
@@ -210,7 +219,7 @@ export const threadsProvider: SocialProvider = {
 
     const edge = partIndex === 0 ? "threads" : "replies";
     const sinceSeconds = Math.floor(since.getTime() / 1000) - 60;
-    const { body } = await requestJson(
+    const { body } = await graphJson(
       `${API}/me/${edge}?${qs({ fields: "id,text,permalink", since: String(sinceSeconds) })}`,
       { headers: bearer(accessToken), fetch: fetchImpl },
     );

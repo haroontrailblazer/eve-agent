@@ -85,6 +85,34 @@ describe("threadsProvider oauth", () => {
     expect(tokens.refreshToken).toBeNull();
   });
 
+  // I2: Meta answers an expired or revoked token with OAuthException code 190.
+  const INVALID_TOKEN = { error: { message: "Error validating access token", type: "OAuthException", code: 190 } };
+
+  it("maps a code 190 refresh error to auth", async () => {
+    const { fn } = fakeFetch([json(400, INVALID_TOKEN)]);
+    const error = await threadsProvider
+      .refresh!({ config, accessToken: "old", refreshToken: null, now, fetch: fn })
+      .catch((e) => e);
+    expect(error).toBeInstanceOf(ProviderError);
+    expect(error.kind).toBe("auth");
+    expect(error.status).toBe(400);
+    expect(`${error.message} ${error.detail}`).not.toContain("old");
+  });
+
+  it("keeps any other 400 permanent", async () => {
+    const { fn } = fakeFetch([json(400, { error: { message: "Invalid parameter", type: "OAuthException", code: 100 } })]);
+    const error = await threadsProvider
+      .refresh!({ config, accessToken: "old", refreshToken: null, now, fetch: fn })
+      .catch((e) => e);
+    expect(error.kind).toBe("permanent");
+  });
+
+  it("maps a code 190 error from an API call to auth", async () => {
+    const { fn } = fakeFetch([json(400, INVALID_TOKEN)]);
+    const error = await threadsProvider.fetchProfile({ accessToken: "tok", fetch: fn }).catch((e) => e);
+    expect(error.kind).toBe("auth");
+  });
+
   it("keeps the profile id as an exact string", async () => {
     const { fn, calls } = fakeFetch([new Response('{"id":"17841400000000001234","username":"harpy"}', { status: 200 })]);
     const profile = await threadsProvider.fetchProfile({ accessToken: "tok", fetch: fn });
@@ -184,6 +212,13 @@ describe("threadsProvider publishPart", () => {
     const { fn } = fakeFetch([json(200, { id: "c1" }), ...Array.from({ length: 30 }, () => () => json(200, { status: "IN_PROGRESS" }))]);
     const error = await threadsProvider.publishPart(input(fn)).catch((e) => e);
     expect(error.kind).toBe("retryable");
+  });
+
+  it("maps a code 190 error from the container call to auth", async () => {
+    const { fn } = fakeFetch([json(400, { error: { message: "Error validating access token", type: "OAuthException", code: 190 } })]);
+    const error = await threadsProvider.publishPart(input(fn)).catch((e) => e);
+    expect(error).toBeInstanceOf(ProviderError);
+    expect(error.kind).toBe("auth");
   });
 
   it("treats a container response without an id as retryable", async () => {

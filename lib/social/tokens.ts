@@ -1,6 +1,7 @@
 import { getRedis } from "@/lib/redis";
 import { readAccountTokens, saveRefreshedTokens, type StoredTokens } from "@/lib/social/accounts";
 import type { SocialAppConfig } from "@/lib/social/config";
+import { ProviderError } from "@/lib/social/http";
 import type { SocialProvider } from "@/lib/social/provider";
 import type { SocialAccountRecord } from "@/lib/social/types";
 
@@ -39,7 +40,15 @@ export async function getAccessToken(
 
   if (redis) {
     locked = (await redis.set(lockKey, "1", { nx: true, ex: LOCK_SECONDS })) !== null;
-    if (!locked) return (await readStored(account.id)).accessToken;
+    if (!locked) {
+      // Another process is refreshing. Use its token once saved; until then a
+      // token that is expired or about to be would only fail at the provider.
+      const stored = await readStored(account.id);
+      if (dueForRefresh(stored.accessExpiresAt, deps.now)) {
+        throw new ProviderError({ kind: "retryable", status: null, detail: "Another request is refreshing the sign-in." });
+      }
+      return stored.accessToken;
+    }
   }
 
   try {

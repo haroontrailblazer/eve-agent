@@ -72,6 +72,19 @@ describe("requestJson", () => {
     expect(read.kind).toBe("retryable");
   });
 
+  it("lets the caller classify an error from its body before the status rules", async () => {
+    const body = { error: { message: "Error validating access token", type: "OAuthException", code: 190 } };
+    const classify = (status: number, value: unknown) =>
+      status === 400 && (value as { error?: { code?: number } }).error?.code === 190 ? ("auth" as const) : null;
+    const auth = await failure(requestJson("https://x.test", { classify, fetch: reply(400, body) }));
+    expect(auth.kind).toBe("auth");
+    expect(auth.status).toBe(400);
+    expect(auth.detail).toBe("Error validating access token");
+    // null falls through to the status rules.
+    const other = await failure(requestJson("https://x.test", { classify, fetch: reply(400, { error: { code: 100 } }) }));
+    expect(other.kind).toBe("permanent");
+  });
+
   it("truncates detail and never echoes request headers or body", async () => {
     const error = await failure(
       requestJson("https://x.test", {

@@ -81,6 +81,13 @@ export const runTokenUpkeep: JobHandler<"token_upkeep"> = async (job, now) => {
       await needReconnect(account, "revoked", "The sign-in was rejected during token upkeep.", now);
       return { kind: "done" };
     }
+    // A permanent or ambiguous answer won't clear in minutes, and a job that
+    // fails out is re-enqueued by the heartbeat at once: try again tomorrow.
+    // Retryable and unexpected errors throw, so the job retries soon.
+    if (error instanceof ProviderError && error.kind !== "retryable") {
+      console.error(`token upkeep failed account=${account.id} kind=${error.kind} status=${error.status ?? "none"}`);
+      return again;
+    }
     throw error;
   }
 

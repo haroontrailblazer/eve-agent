@@ -47,15 +47,18 @@ function retryAfterMs(headers: Headers): number | null {
 
 // One JSON request. `write` marks a request that may have changed state at the
 // provider, so a timeout or 5xx cannot be retried blindly ("ambiguous").
+// `classify` lets a provider name the kind of an error response from its body
+// (Meta's code 190, say); null falls through to the status rules below.
 export async function requestJson(
   url: string,
   init: RequestInit & {
     readonly write?: boolean;
     readonly timeoutMs?: number;
     readonly fetch?: typeof fetch;
+    readonly classify?: (status: number, body: unknown) => ProviderErrorKind | null;
   },
 ): Promise<{ readonly status: number; readonly headers: Headers; readonly body: unknown }> {
-  const { write = false, timeoutMs, fetch: fetchImpl = fetch, ...rest } = init;
+  const { write = false, timeoutMs, fetch: fetchImpl = fetch, classify, ...rest } = init;
   let response: Response;
 
   try {
@@ -84,6 +87,8 @@ export async function requestJson(
   const detail = detailFrom(body);
   const retryAfter = retryAfterMs(response.headers);
 
+  const classified = classify?.(status, body) ?? null;
+  if (classified) throw new ProviderError({ kind: classified, status, detail, retryAfterMs: retryAfter });
   if (status === 401) throw new ProviderError({ kind: "auth", status, detail });
   if (status === 429 || status === 408) throw new ProviderError({ kind: "retryable", status, detail, retryAfterMs: retryAfter });
   if (status >= 500) {

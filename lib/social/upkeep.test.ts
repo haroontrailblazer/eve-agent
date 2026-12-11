@@ -133,11 +133,32 @@ describe("runTokenUpkeep", () => {
     expect(mocks.enqueueJob).not.toHaveBeenCalled();
   });
 
-  it("rethrows a non-auth refresh error so the job retries", async () => {
+  it("rethrows a retryable refresh error so the job retries", async () => {
     mocks.getSocialAccountById.mockResolvedValue(account({ tokensUpdatedAt: ago(9) }));
     mocks.getAccessToken.mockRejectedValue(new ProviderError({ kind: "retryable", status: 503, detail: "" }));
     await expect(runTokenUpkeep(job(), NOW)).rejects.toThrow();
     expect(mocks.markAccountNeedsReauth).not.toHaveBeenCalled();
+  });
+
+  // I2: a permanent or ambiguous error won't clear in minutes, and a dead job
+  // would be re-enqueued by the heartbeat at once. Try again tomorrow.
+  it.each([
+    ["permanent", 403],
+    ["ambiguous", null],
+  ] as const)("reschedules in 24 h on a %s refresh error, leaving the account active", async (kind, status) => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mocks.getSocialAccountById.mockResolvedValue(account({ tokensUpdatedAt: ago(9) }));
+    mocks.getAccessToken.mockRejectedValue(new ProviderError({ kind, status, detail: "Something went wrong" }));
+    expect(await runTokenUpkeep(job(), NOW)).toEqual({ kind: "reschedule", at: NEXT });
+    expect(mocks.markAccountNeedsReauth).not.toHaveBeenCalled();
+    expect(mocks.enqueueJob).not.toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
+  it("rethrows an unexpected error so the job retries", async () => {
+    mocks.getSocialAccountById.mockResolvedValue(account({ tokensUpdatedAt: ago(9) }));
+    mocks.getAccessToken.mockRejectedValue(new Error("db blip"));
+    await expect(runTokenUpkeep(job(), NOW)).rejects.toThrow("db blip");
   });
 
   it("reminds once per token when linkedin has 9 days left, and again the next day with the same key", async () => {

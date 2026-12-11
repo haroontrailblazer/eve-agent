@@ -18,6 +18,13 @@ export function sameXText(a: string, b: string): boolean {
   return normalize(a) === normalize(b);
 }
 
+// X returns &, < and > in a post's text as HTML entities. One pass, so "&amp;lt;"
+// decodes to "&lt;", not "<".
+const ENTITIES: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">" };
+export function decodeXText(text: string): string {
+  return text.replace(/&(amp|lt|gt);/g, (match, name: string) => ENTITIES[name] ?? match);
+}
+
 function basic(config: SocialAppConfig): string {
   return `Basic ${Buffer.from(`${config.clientId}:${config.clientSecret}`).toString("base64")}`;
 }
@@ -129,7 +136,18 @@ export const xProvider: SocialProvider = {
   async refresh({ config, refreshToken, now, fetch: fetchImpl }) {
     if (!refreshToken) throw new ProviderError({ kind: "auth", status: null, detail: "No refresh token." });
     const form = new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshToken });
-    return toTokens(await tokenRequest(config, form, fetchImpl), now, null);
+    let body: unknown;
+    try {
+      body = await tokenRequest(config, form, fetchImpl);
+    } catch (error) {
+      // X answers a revoked or already used refresh token with 400
+      // invalid_request: only a new sign-in fixes that.
+      if (error instanceof ProviderError && (error.status === 400 || error.status === 401)) {
+        throw new ProviderError({ kind: "auth", status: error.status, detail: error.detail });
+      }
+      throw error;
+    }
+    return toTokens(body, now, null);
   },
 
   async revoke({ config, accessToken, fetch: fetchImpl }) {
@@ -182,6 +200,7 @@ export const xProvider: SocialProvider = {
     const params = new URLSearchParams({
       max_results: "10",
       start_time: new Date(since.getTime() - 60_000).toISOString(),
+      "tweet.fields": "note_tweet",
     });
     const { body } = await requestJson(`${API}/users/${account.externalUserId}/tweets?${params.toString()}`, {
       headers: bearer(accessToken),
@@ -191,7 +210,10 @@ export const xProvider: SocialProvider = {
     if (Array.isArray(items)) {
       for (const item of items) {
         const row = record(item);
-        if (typeof row.id === "string" && typeof row.text === "string" && sameXText(row.text, text)) {
+        // A post over 280 characters comes back cut short in text, whole in note_tweet.
+        const note = record(row.note_tweet).text;
+        const full = typeof note === "string" ? note : row.text;
+        if (typeof row.id === "string" && typeof full === "string" && sameXText(decodeXText(full), text)) {
           return { kind: "published", postId: row.id, url: postUrl(account.handle, row.id) };
         }
       }

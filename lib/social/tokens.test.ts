@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ProviderError } from "@/lib/social/http";
 import type { SocialProvider } from "@/lib/social/provider";
 import type { ProviderTokens, SocialAccountRecord } from "@/lib/social/types";
 
@@ -93,12 +94,35 @@ describe("getAccessToken", () => {
     expect(token).toBe("winner");
   });
 
-  it("re-reads when the lock is taken", async () => {
+  it("re-reads when the lock is taken and uses the token the holder saved", async () => {
     mocks.set.mockResolvedValue(null);
     const refresh = vi.fn();
-    const token = await getAccessToken(account(minutes(2)), { now: NOW, provider: provider(refresh), config });
+    const acct = account(minutes(2));
+    mocks.readAccountTokens
+      .mockResolvedValueOnce(dbRow(minutes(2)))
+      .mockResolvedValueOnce(dbRow(minutes(120), { accessToken: "refreshed" }));
+    const token = await getAccessToken(acct, { now: NOW, provider: provider(refresh), config });
     expect(refresh).not.toHaveBeenCalled();
-    expect(token).toBe("stored");
+    expect(token).toBe("refreshed");
+  });
+
+  // M4: the holder hasn't saved yet. An expired token (or one inside the
+  // skew) would only fail at the provider, so the caller retries shortly.
+  it.each([
+    ["expired", minutes(-5)],
+    ["inside the skew", minutes(2)],
+  ])("throws retryable when the lock is taken and the stored token is %s", async (_label, expires) => {
+    mocks.set.mockResolvedValue(null);
+    const refresh = vi.fn();
+    const error = await getAccessToken(account(expires), { now: NOW, provider: provider(refresh), config }).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(ProviderError);
+    expect((error as ProviderError).kind).toBe("retryable");
+    expect(`${(error as ProviderError).message}`).not.toContain("stored");
+    expect(refresh).not.toHaveBeenCalled();
+    expect(mocks.readAccountTokens).toHaveBeenCalledTimes(2);
+    expect(mocks.del).not.toHaveBeenCalled();
   });
 
   it("refreshes without a lock when there is no redis", async () => {

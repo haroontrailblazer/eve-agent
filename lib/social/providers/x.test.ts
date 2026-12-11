@@ -64,6 +64,41 @@ describe("xProvider oauth", () => {
   });
 });
 
+describe("xProvider refresh", () => {
+  const refreshInput = (fn: typeof fetch) => ({ config, accessToken: "at", refreshToken: "rt", now, fetch: fn });
+
+  // I2: X answers a revoked or spent refresh token with 400 invalid_request.
+  it("maps a 400 from the token endpoint to auth", async () => {
+    const { fn } = fakeFetch([
+      json(400, { error: "invalid_request", error_description: "Value passed for the token was invalid." }),
+    ]);
+    const error = await xProvider.refresh!(refreshInput(fn)).catch((e) => e);
+    expect(error).toBeInstanceOf(ProviderError);
+    expect(error.kind).toBe("auth");
+    expect(error.status).toBe(400);
+    expect(`${error.message}`).not.toContain("rt");
+  });
+
+  it("maps a 401 from the token endpoint to auth", async () => {
+    const { fn } = fakeFetch([json(401, { error: "unauthorized_client" })]);
+    const error = await xProvider.refresh!(refreshInput(fn)).catch((e) => e);
+    expect(error.kind).toBe("auth");
+  });
+
+  it("keeps a 503 from the token endpoint retryable", async () => {
+    const { fn } = fakeFetch([json(503, {})]);
+    const error = await xProvider.refresh!(refreshInput(fn)).catch((e) => e);
+    expect(error.kind).toBe("retryable");
+  });
+
+  it("returns rotated tokens", async () => {
+    const { fn, calls } = fakeFetch([json(200, { access_token: "at2", refresh_token: "rt2", expires_in: 7200 })]);
+    const tokens = await xProvider.refresh!(refreshInput(fn));
+    expect(tokens).toMatchObject({ accessToken: "at2", refreshToken: "rt2" });
+    expect(String(calls[0].init.body)).toContain("grant_type=refresh_token");
+  });
+});
+
 describe("xProvider publishPart", () => {
   it("downloads, uploads media, then posts", async () => {
     const { fn, calls } = fakeFetch([
@@ -124,6 +159,25 @@ describe("sameXText and checkPart", () => {
     const result = await xProvider.checkPart(checkInput(fn));
     expect(result).toEqual({ kind: "published", postId: "x2", url: "https://x.com/harpy/status/x2" });
     expect(calls[0].url).toContain("/2/users/u1/tweets?max_results=10&start_time=2026-12-10T23%3A59%3A00.000Z");
+  });
+
+  // M3: X returns &, < and > as HTML entities, and a long post's full text in note_tweet.
+  it("decodes &amp;, &lt; and &gt; in X's text before comparing", async () => {
+    const { fn } = fakeFetch([json(200, { data: [{ id: "x3", text: "Q&amp;A: 1 &lt; 2 &gt; 0 &amp;lt;" }] })]);
+    const result = await xProvider.checkPart({ ...checkInput(fn), text: "Q&A: 1 < 2 > 0 &lt;" });
+    expect(result).toEqual({ kind: "published", postId: "x3", url: "https://x.com/harpy/status/x3" });
+  });
+
+  it("asks for note_tweet and compares a long post's full text", async () => {
+    const long = `${"word ".repeat(70)}end`;
+    const { fn, calls } = fakeFetch([
+      json(200, {
+        data: [{ id: "x4", text: `${"word ".repeat(55)}… https://t.co/abc`, note_tweet: { text: long } }],
+      }),
+    ]);
+    const result = await xProvider.checkPart({ ...checkInput(fn), text: long });
+    expect(result).toEqual({ kind: "published", postId: "x4", url: "https://x.com/harpy/status/x4" });
+    expect(new URL(calls[0].url).searchParams.get("tweet.fields")).toBe("note_tweet");
   });
 
   it("returns not_found when nothing matches", async () => {
