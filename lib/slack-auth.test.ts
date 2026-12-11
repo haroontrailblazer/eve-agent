@@ -10,7 +10,27 @@ vi.mock("@/lib/link-codes", async (importOriginal) => ({
   redeemLinkCode: (...args: unknown[]) => redeemLinkCode(...args),
 }));
 
-import { decideSlackInbound, resolveSlackAuth, SLACK_COPY, slackExternalId } from "@/lib/slack-auth";
+const findSlackThreadBrand = vi.fn();
+const claimSlackThread = vi.fn();
+vi.mock("@/lib/db/slack-threads", () => ({
+  claimSlackThread: (...args: unknown[]) => claimSlackThread(...args),
+  findSlackThreadBrand: (...args: unknown[]) => findSlackThreadBrand(...args),
+}));
+const findUserIdByEmail = vi.fn();
+const findOwnedBrandId = vi.fn();
+vi.mock("@/lib/db/brands", () => ({
+  findOwnedBrandId: (...args: unknown[]) => findOwnedBrandId(...args),
+  findUserIdByEmail: (...args: unknown[]) => findUserIdByEmail(...args),
+}));
+
+import {
+  decideSlackInbound,
+  resolveSlackAuth,
+  resolveSlackInputAuth,
+  SLACK_COPY,
+  slackExternalId,
+  slackThreadKey,
+} from "@/lib/slack-auth";
 
 const slackAuth = (attributes: Record<string, string | readonly string[]>, issuer = "slack:T1") => ({
   attributes,
@@ -32,6 +52,11 @@ const linkedAuth = {
 beforeEach(() => {
   resolveChannelAuth.mockReset();
   redeemLinkCode.mockReset();
+  findSlackThreadBrand.mockReset().mockResolvedValue(null);
+  claimSlackThread.mockReset().mockImplementation(async (_key: string, brandId: string) => brandId);
+  findUserIdByEmail.mockReset().mockResolvedValue("owner-user");
+  findOwnedBrandId.mockReset().mockResolvedValue("b-owner");
+  vi.stubEnv("HARPY_OWNER_EMAIL", "owner@example.com");
 });
 
 describe("slackExternalId", () => {
@@ -68,7 +93,16 @@ describe("resolveSlackAuth", () => {
 });
 
 describe("decideSlackInbound", () => {
-  const base = { defaultAuth, isDirect: true, isMention: false, text: "hello" };
+  const base = {
+    defaultAuth,
+    isDirect: true,
+    isMention: false,
+    isSubscribed: async () => false,
+    text: "hello",
+    threadKey: "C1:171.1",
+  };
+  const mention = { ...base, isDirect: false, isMention: true };
+  const plain = { ...base, isDirect: false, isSubscribed: async () => true };
 
   it("starts a turn for a linked user", async () => {
     resolveChannelAuth.mockResolvedValue(linkedAuth);
@@ -95,17 +129,17 @@ describe("decideSlackInbound", () => {
   it("drops a linked user's channel message outside a thread harpy is in", async () => {
     resolveChannelAuth.mockResolvedValue(linkedAuth);
 
-    await expect(decideSlackInbound({ ...base, isDirect: false, isSubscribed: false })).resolves.toEqual({
+    await expect(decideSlackInbound({ ...base, isDirect: false })).resolves.toEqual({
       kind: "drop",
     });
-    await expect(decideSlackInbound({ ...base, isDirect: false })).resolves.toEqual({ kind: "drop" });
     expect(resolveChannelAuth).not.toHaveBeenCalled();
   });
 
   it("starts a turn for a linked user's message in a thread harpy is in", async () => {
     resolveChannelAuth.mockResolvedValue(linkedAuth);
+    findSlackThreadBrand.mockResolvedValue("b1");
 
-    await expect(decideSlackInbound({ ...base, isDirect: false, isSubscribed: true })).resolves.toEqual({
+    await expect(decideSlackInbound(plain)).resolves.toEqual({
       auth: linkedAuth,
       kind: "turn",
     });
@@ -114,7 +148,7 @@ describe("decideSlackInbound", () => {
   it("drops an unlinked user's message in a thread harpy is in", async () => {
     resolveChannelAuth.mockResolvedValue(null);
 
-    await expect(decideSlackInbound({ ...base, isDirect: false, isSubscribed: true })).resolves.toEqual({
+    await expect(decideSlackInbound(plain)).resolves.toEqual({
       kind: "drop",
     });
   });
@@ -122,12 +156,12 @@ describe("decideSlackInbound", () => {
   it("answers DMs and mentions whether or not the thread is subscribed", async () => {
     resolveChannelAuth.mockResolvedValue(linkedAuth);
 
-    await expect(decideSlackInbound({ ...base, isSubscribed: false })).resolves.toEqual({
+    await expect(decideSlackInbound(base)).resolves.toEqual({
       auth: linkedAuth,
       kind: "turn",
     });
     await expect(
-      decideSlackInbound({ ...base, isDirect: false, isMention: true, isSubscribed: false }),
+      decideSlackInbound(mention),
     ).resolves.toEqual({ auth: linkedAuth, kind: "turn" });
   });
 
@@ -157,5 +191,120 @@ describe("decideSlackInbound", () => {
 
     expect(redeemLinkCode).not.toHaveBeenCalled();
     expect(decision).toEqual({ kind: "reply", text: SLACK_COPY.unlinked });
+  });
+});
+
+describe("slack threads", () => {
+  const base = {
+    defaultAuth,
+    isDirect: false,
+    isMention: true,
+    isSubscribed: vi.fn(async () => false),
+    text: "hello",
+    threadKey: "C1:171.1",
+  };
+
+  beforeEach(() => {
+    base.isSubscribed.mockClear();
+    resolveChannelAuth.mockResolvedValue(linkedAuth);
+  });
+
+  it("builds eve's continuation key", () => {
+    expect(slackThreadKey("C1", "171.1")).toBe("C1:171.1");
+  });
+
+  it("claims a new thread for the sender and starts a turn", async () => {
+    await expect(decideSlackInbound(base)).resolves.toEqual({ auth: linkedAuth, kind: "turn" });
+    expect(claimSlackThread).toHaveBeenCalledWith("C1:171.1", "b1");
+  });
+
+  it("starts a turn in the sender's own thread without claiming or asking eve", async () => {
+    findSlackThreadBrand.mockResolvedValue("b1");
+
+    await expect(decideSlackInbound(base)).resolves.toEqual({ auth: linkedAuth, kind: "turn" });
+    expect(claimSlackThread).not.toHaveBeenCalled();
+    expect(base.isSubscribed).not.toHaveBeenCalled();
+  });
+
+  it("points another brand's mention to DMs and drops its plain message", async () => {
+    findSlackThreadBrand.mockResolvedValue("b-owner");
+
+    await expect(decideSlackInbound(base)).resolves.toEqual({ kind: "reply", text: SLACK_COPY.otherBrandThread });
+    await expect(
+      decideSlackInbound({ ...base, isMention: false, isSubscribed: async () => true }),
+    ).resolves.toEqual({ kind: "drop" });
+  });
+
+  it("gives an old thread with a session and no row to the owner's brand, even for another brand", async () => {
+    await expect(decideSlackInbound({ ...base, isSubscribed: async () => true })).resolves.toEqual({
+      kind: "reply",
+      text: SLACK_COPY.otherBrandThread,
+    });
+    expect(claimSlackThread).toHaveBeenCalledWith("C1:171.1", "b-owner");
+  });
+
+  it("lets the owner's brand continue an old thread", async () => {
+    const ownerAuth = { ...linkedAuth, attributes: { ...linkedAuth.attributes, brandId: "b-owner" } };
+    resolveChannelAuth.mockResolvedValue(ownerAuth);
+
+    await expect(decideSlackInbound({ ...base, isSubscribed: async () => true })).resolves.toEqual({
+      auth: ownerAuth,
+      kind: "turn",
+    });
+  });
+
+  it("claims an old thread for the sender when there is no owner brand", async () => {
+    findOwnedBrandId.mockResolvedValue(null);
+
+    await expect(decideSlackInbound({ ...base, isSubscribed: async () => true })).resolves.toEqual({
+      auth: linkedAuth,
+      kind: "turn",
+    });
+    expect(claimSlackThread).toHaveBeenCalledWith("C1:171.1", "b1");
+  });
+
+  it("claims a new DM thread for the sender", async () => {
+    await expect(decideSlackInbound({ ...base, isDirect: true, isMention: false })).resolves.toEqual({
+      auth: linkedAuth,
+      kind: "turn",
+    });
+    expect(claimSlackThread).toHaveBeenCalledWith("C1:171.1", "b1");
+    expect(base.isSubscribed).not.toHaveBeenCalled();
+  });
+
+  it("hints to an unlinked person without touching threads", async () => {
+    resolveChannelAuth.mockResolvedValue(null);
+
+    await expect(decideSlackInbound(base)).resolves.toEqual({ kind: "reply", text: SLACK_COPY.unlinked });
+    expect(claimSlackThread).not.toHaveBeenCalled();
+  });
+});
+
+describe("resolveSlackInputAuth", () => {
+  const input = { defaultAuth, threadKey: "C1:171.1" };
+
+  beforeEach(() => resolveChannelAuth.mockResolvedValue(linkedAuth));
+
+  it("accepts the brand that owns the thread", async () => {
+    findSlackThreadBrand.mockResolvedValue("b1");
+
+    await expect(resolveSlackInputAuth(input)).resolves.toBe(linkedAuth);
+  });
+
+  it("refuses another brand", async () => {
+    findSlackThreadBrand.mockResolvedValue("b2");
+
+    await expect(resolveSlackInputAuth(input)).resolves.toBeNull();
+  });
+
+  it("treats a thread with no row as the owner's and never claims it", async () => {
+    await expect(resolveSlackInputAuth(input)).resolves.toBeNull();
+    expect(claimSlackThread).not.toHaveBeenCalled();
+  });
+
+  it("is null when the person is not linked", async () => {
+    resolveChannelAuth.mockResolvedValue(null);
+
+    await expect(resolveSlackInputAuth(input)).resolves.toBeNull();
   });
 });

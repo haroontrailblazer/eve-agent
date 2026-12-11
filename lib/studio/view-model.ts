@@ -91,7 +91,7 @@ const SOURCE_LABELS: Record<StudioIdea["sourceChannel"], string> = {
   eval: "via eval",
 };
 
-function relativeAge(iso: string, now: Date): string {
+export function relativeAge(iso: string, now: Date): string {
   const minutes = Math.floor((now.getTime() - new Date(iso).getTime()) / 60_000);
   if (minutes < 1) return "just now";
   if (minutes < 60) return `${minutes} min ago`;

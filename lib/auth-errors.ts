@@ -11,9 +11,9 @@ export type AuthErrorCopy = {
 export function getAuthErrorMessage(error: string | null, description: string | null): AuthErrorCopy {
   if (error === "not_allowed") {
     return {
-      title: "This account can't use harpy",
+      title: "This account can't use harpy yet",
       body:
-        "harpy is private to its owner. Sign in with an allowed Vercel account, or ask the owner to add your email to HARPY_ALLOWED_EMAILS.",
+        "harpy's owner hasn't approved this account. Open harpy to see where your request stands.",
       showSetupLinks: false,
     };
   }

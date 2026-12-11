@@ -17,6 +17,7 @@ import {
   CHAT_BOOTSTRAP_SYNC_EVENT,
   type ChatBootstrapSyncDetail,
 } from "@/app/_components/agent-chat-events";
+import { AccessWaitingScreen } from "@/app/_components/access-waiting-screen";
 import { AppSidebar } from "@/app/_components/app-sidebar";
 import {
   ChatShellProvider,
@@ -28,8 +29,10 @@ import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import type { ViewerAccess } from "@/lib/access/types";
+import { waitingScreenState } from "@/lib/access/view";
 import type { ChatListItem, SetupStatus, Viewer } from "@/lib/chat/types";
-import { APP_NAV, isNavItemActive } from "@/lib/nav";
+import { isNavItemActive, navItemsFor } from "@/lib/nav";
 import { parseSidebarOpen, readSidebarCookie, writeSidebarHint } from "@/lib/sidebar-hint";
 
 // The app frame: the sidebar, a header row with the sidebar trigger, the page
@@ -37,9 +40,11 @@ import { parseSidebarOpen, readSidebarCookie, writeSidebarHint } from "@/lib/sid
 // cheap initial state; the (app) layout's bootstrap then reports the viewer,
 // setup status and the first page of chats.
 export function AppShell({
+  bootstrap,
   children,
   setupStatus,
 }: {
+  readonly bootstrap: ReactNode;
   readonly children: ReactNode;
   readonly setupStatus: SetupStatus;
 }) {
@@ -51,6 +56,8 @@ export function AppShell({
   const [authDialogOpen, setAuthDialogOpen] = useState(false);
   const [draftBeforeSignIn, setDraftBeforeSignIn] = useState("");
   const [signInCallbackPath, setSignInCallbackPath] = useState("/");
+  const [access, setAccess] = useState<ViewerAccess | null>(null);
+  const [ownerWaitingCount, setOwnerWaitingCount] = useState<number | null>(null);
   const [viewerState, setViewerState] = useState<Viewer | null>(null);
   const [setupStatusState, setSetupStatusState] = useState(setupStatus);
   const [slackConfigured, setSlackConfigured] = useState(false);
@@ -185,13 +192,17 @@ export function AppShell({
 
   const setBootstrapData = useCallback(
     ({
+      access: incomingAccess,
       chats,
       nextCursor: incomingNextCursor,
+      ownerWaitingCount: incomingOwnerWaitingCount,
       setupStatus: incomingSetupStatus,
       slackConfigured: incomingSlackConfigured,
       viewer: incomingViewer,
       whatsappConfigured: incomingWhatsappConfigured,
     }: ChatBootstrapSyncDetail) => {
+      setAccess(incomingAccess);
+      setOwnerWaitingCount(incomingOwnerWaitingCount);
       setSetupStatusState(incomingSetupStatus);
       setViewerState(incomingViewer);
       setSlackConfigured(incomingSlackConfigured);
@@ -258,8 +269,26 @@ export function AppShell({
     <AuthHeaderActions onSignIn={() => requestSignIn()} />
   );
 
+  const waiting = waitingScreenState(access);
+  // The bootstrap stays mounted in both branches, so it keeps reporting.
+  const hiddenBootstrap = (
+    <div className="hidden" aria-hidden>
+      {bootstrap}
+    </div>
+  );
+
+  if (waiting && access?.email) {
+    return (
+      <>
+        {hiddenBootstrap}
+        <AccessWaitingScreen email={access.email} state={waiting} />
+      </>
+    );
+  }
+
   return (
     <ChatShellProvider value={contextValue}>
+      {hiddenBootstrap}
       <SidebarProvider
         className="h-dvh overflow-hidden"
         onOpenChange={handleSidebarOpenChange}
@@ -275,6 +304,7 @@ export function AppShell({
           onLoadMoreChats={loadMoreChats}
           onSelectChat={selectChat}
           onSignIn={() => requestSignIn()}
+          ownerWaitingCount={ownerWaitingCount}
           setupStatus={setupStatusState}
           slackConfigured={slackConfigured}
           viewer={viewerState}
@@ -326,7 +356,7 @@ function AppHeader({ actions }: { readonly actions: ReactNode }) {
 
 function HeaderTitle() {
   const pathname = usePathname();
-  const title = APP_NAV.find((item) => isNavItemActive(item.href, pathname))?.label;
+  const title = navItemsFor(true).find((item) => isNavItemActive(item.href, pathname))?.label;
 
   if (!title) {
     return null;
@@ -394,7 +424,7 @@ function ShareChatButton() {
   );
 }
 
-// harpy is private to allowlisted emails, so there is no sign up: only log in.
+// Signing in is how new people ask for access. The owner approves them later.
 function AuthHeaderActions({ onSignIn }: { readonly onSignIn: () => void }) {
   return (
     <Button className="h-8 px-3" onClick={onSignIn} type="button" variant="outline">

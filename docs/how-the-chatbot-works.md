@@ -36,7 +36,7 @@ harpy is a Next.js 16 app on the eve agent framework (eve 0.82). This document e
 | `lib/db/schema.ts` | Drizzle tables. |
 | `lib/db/queries.ts` | Chat list, load, event append, session save, finalize, delete. |
 | `lib/chat/*` | Pure chat helpers (event rows, derived view, legacy reducer, chat load, auto-send rule). |
-| `lib/allowlist.ts`, `lib/brand-access.ts` | Who may sign in and which brand they act for. |
+| `lib/access/*`, `lib/allowlist.ts`, `lib/brand-access.ts` | Access status, the owner and pre-approved lists, and which brand each person acts for. |
 | `lib/media/*` | Blob storage, upload limits, SSRF-safe source image loading. |
 | `lib/crypto/secret-box.ts` | Encryption for stored secrets. |
 | `lib/app-origin.ts` | The single place that decides the app origin. |
@@ -109,15 +109,19 @@ Chats created before the eve 0.82 upgrade stored events in a format that may not
 
 A legacy chat opens read-only in `legacy-chat-view.tsx`, with a notice that it was started on an older version. `reduceLegacyEvents` folds the saved events into messages and returns `null` instead of throwing if they no longer reduce. Legacy chats never send and never auto-send.
 
-## Auth, Allowlist and Brands
+## Auth, access requests and brands
 
-harpy is private. Sign in uses Better Auth with Sign in with Vercel.
+Sign in uses Better Auth with Sign in with Vercel.
 
-- `HARPY_OWNER_EMAIL` is always allowed. `HARPY_ALLOWED_EMAILS` adds more people as a comma-separated list. Both are trimmed and lowercased (`lib/allowlist.ts`).
-- `lib/auth.ts` gates account creation and session creation on `isEmailAllowed`, so an email that is not allowed never gets an account.
-- `lib/eve-auth.ts` converts a Better Auth session into an eve principal and throws a forbidden error when the email is not allowed. The principal carries `attributes.brandId`, `channel: "web"`, `email` and `name`.
+- Everyone can sign in. Signing in is the access request.
+- `user_access` and `lib/access/status.ts` hold the three status rules: the owner is always approved, a pre-approved email starts approved, and everyone else starts pending.
+- `getServerViewer`, `getBrandIdForUser` and `resolveChannelAuth` refuse anyone who isn't approved.
+- An approved person gets their own brand.
+- `getViewerAccess` feeds only the waiting screen. It never authorizes anything.
+- Slack threads keep the brand that started them (`slack_thread`).
+- `lib/eve-auth.ts` converts a Better Auth session into an eve principal and throws a forbidden error when the person isn't approved. The principal carries `attributes.brandId`, `channel: "web"`, `email` and `name`.
 - Tools never accept `brandId` or any tenant id as input. They read the brand from the verified `auth.attributes`.
-- Migration `0008_harpy_brands` adds `brand`, `brand_member` and `channel_identity`. `lib/brand-access.ts` finds the viewer's brand. The owner's brand is created on first sign-in. Other allowed emails join it as members only after the owner has signed in once.
+- Migration `0008_harpy_brands` adds `brand`, `brand_member` and `channel_identity`. `lib/brand-access.ts` finds the viewer's brand and creates a new one for each approved person.
 - `lib/app-origin.ts` is the single source of the app origin, used by auth, metadata, the MCP OAuth `redirect_uri` and hosted image URLs. Order: `BETTER_AUTH_URL`, `VERCEL_PROJECT_PRODUCTION_URL`, `VERCEL_URL`, `http://localhost:3000`.
 - `agent/channels/eve.ts` allows the Better Auth adapter, `localDev()` and `vercelOidc()`.
 
@@ -222,7 +226,7 @@ WhatsApp is a second front door to the same agent. The channel is `agent/channel
 6. **Attachments.** Locations and stickers are dropped.
 7. **Voice.** A voice note is transcribed with `openai/whisper-1` and the transcript becomes the message text. The agent is told it came from a voice note. If transcription fails, the sender is asked to type it.
 8. **Edit target.** If an edit marker is waiting, or the message replies to one of harpy's cards, the draft is marked as having a revision request and the turn is told to call `revise_draft` and then `submit_for_review` for that draft only.
-9. **Turn.** Everything else starts an eve turn as the owner principal, with the sender's number in `auth.attributes`.
+9. **Turn.** Everything else starts an eve turn as the linked sender, with their own brand, and with the sender's number in `auth.attributes`.
 
 Each reply is posted once, complete, because WhatsApp can't edit sent messages. The short line the model writes before a tool such as `draft_posts` is posted too, but only the first one in a turn (`planWhatsAppReply` in `lib/whatsapp/reply.ts`).
 
@@ -251,7 +255,7 @@ Delivery statuses (sent, delivered, read, failed) arrive on the same webhook, bu
 
 ### Slack identity
 
-Slack runs on the same principal. A user makes a code with Link Slack on the Channels page and sends `LINK <code>` to harpy in a Slack DM (`lib/slack-auth.ts`). From then on that Slack user acts as the owner: drafts show as "via Slack" in Studio and Brand voice preferences apply. Approval prompts resumed in Slack keep the linked principal. Someone who isn't linked gets a hint to link in DMs and mentions, and silence elsewhere. In a channel, harpy answers a message without a mention only in a thread it is already in.
+Slack runs on the same principal. A user makes a code with Link Slack on the Channels page and sends `LINK <code>` to harpy in a Slack DM (`lib/slack-auth.ts`). From then on that Slack user acts as their own brand: drafts show as "via Slack" in Studio and Brand voice preferences apply. Approval prompts resumed in Slack keep the linked principal. Each Slack thread stays with the brand that started it (`slack_thread`). A thread that already has an eve session but no `slack_thread` row predates thread records. `decideSlackInbound` claims it for the owner's brand (the brand owned by the user with `HARPY_OWNER_EMAIL`), not for the sender, the first time any linked sender with a brand writes in it, and only for a non-DM message. If the owner has no brand yet, it is claimed for that sender instead. A DM, or a thread with no session, is claimed for the sender. After the claim, anyone from another brand gets the "someone else's harpy" reply or is ignored, as below. A button click or modal answer never claims a thread: with no row it is checked against the owner's brand. A mention or DM from another brand in someone else's thread gets "This thread belongs to someone else's harpy. Message me directly.", and a plain message from another brand is ignored. Someone who isn't linked gets a hint to link in DMs and mentions, and silence elsewhere. In a channel, harpy answers a message without a mention only in a thread it is already in.
 
 ## Publishing
 

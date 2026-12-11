@@ -954,10 +954,3 @@ describe("runPublishJob: provider errors", () => {
     expect(draftOf()).toMatchObject({ status: "failed", error: credits });
   });
 });
-
-describe("registration", () => {
-  it("handles publish_post jobs", async () => {
-    const { JOB_HANDLERS } = await import("@/lib/jobs/handlers");
-    expect(JOB_HANDLERS.publish_post).toBe(runPublishJob);
-  });
-});

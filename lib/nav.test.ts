@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { APP_NAV, isChatPath, isNavItemActive } from "@/lib/nav";
+import { ACCESS_NAV_ITEM, APP_NAV, isChatPath, isNavItemActive, navItemsFor } from "@/lib/nav";
 
 describe("APP_NAV", () => {
   it("lists the app sections in sidebar order", () => {
@@ -61,5 +61,20 @@ describe("isChatPath", () => {
     expect(isChatPath("/channels")).toBe(false);
     expect(isChatPath("/chatter")).toBe(false);
     expect(isChatPath("/")).toBe(false);
+  });
+});
+
+describe("navItemsFor", () => {
+  it("is APP_NAV for everyone but the owner", () => {
+    expect(navItemsFor(false)).toEqual(APP_NAV);
+  });
+
+  it("puts Access just before Settings for the owner", () => {
+    const hrefs = navItemsFor(true).map((item) => item.href);
+
+    expect(ACCESS_NAV_ITEM).toEqual({ href: "/access", label: "Access" });
+    expect(hrefs.indexOf("/access")).toBe(hrefs.indexOf("/settings") - 1);
+    expect(hrefs).toHaveLength(APP_NAV.length + 1);
+    expect(isNavItemActive("/access", "/access")).toBe(true);
   });
 });

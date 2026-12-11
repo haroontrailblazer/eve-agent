@@ -4,8 +4,8 @@ import { getAuthErrorMessage } from "@/lib/auth-errors";
 describe("getAuthErrorMessage", () => {
   it("explains not_allowed without setup links", () => {
     expect(getAuthErrorMessage("not_allowed", null)).toEqual({
-      title: "This account can't use harpy",
-      body: "harpy is private to its owner. Sign in with an allowed Vercel account, or ask the owner to add your email to HARPY_ALLOWED_EMAILS.",
+      title: "This account can't use harpy yet",
+      body: "harpy's owner hasn't approved this account. Open harpy to see where your request stands.",
       showSetupLinks: false,
     });
   });

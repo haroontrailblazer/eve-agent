@@ -1,6 +1,6 @@
 # Setup and Deployment
 
-This guide covers local development, environment variables, Vercel Blob, the sign-in allowlist, the encryption key, database migrations, Vercel Hobby limits, deployment, and the owner verification checklist for harpy.
+This guide covers local development, environment variables, Vercel Blob, access requests, the encryption key, database migrations, Vercel Hobby limits, deployment, and the owner verification checklist for harpy.
 
 ## Prerequisites
 
@@ -25,8 +25,8 @@ The commands below use `vercel`. If you do not have a global install, replace `v
 | `BETTER_AUTH_SECRET` | yes | Better Auth signing secret. |
 | `NEXT_PUBLIC_VERCEL_APP_CLIENT_ID` | yes | Sign in with Vercel client id (public). |
 | `VERCEL_APP_CLIENT_SECRET` | yes | Sign in with Vercel client secret. |
-| `HARPY_OWNER_EMAIL` | yes | The owner's email. Always allowed to sign in. |
-| `HARPY_ALLOWED_EMAILS` | no | Extra allowed emails, comma-separated. |
+| `HARPY_OWNER_EMAIL` | yes | The owner's email. Always has access, and is the only account that can approve people. |
+| `HARPY_ALLOWED_EMAILS` | no | Optional pre-approved list, comma-separated. These emails start approved the first time they sign in. After that, the Access page decides. |
 | `SOCIAL_TOKEN_ENCRYPTION_KEY` | yes | 32 random bytes, base64. Encrypts stored MCP tokens and OAuth state. |
 | `BLOB_READ_WRITE_TOKEN` | for images | Token for a public Vercel Blob store. Required for images and uploads; chat works without it. |
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `KV_REST_API_URL`, `KV_REST_API_TOKEN` | yes | Rate limiting. |
@@ -45,16 +45,16 @@ The commands below use `vercel`. If you do not have a global install, replace `v
 
 `.env.example` lists the harpy variables with a one-line comment each.
 
-## Allowlist
+## Access requests
 
-harpy is private. Only `HARPY_OWNER_EMAIL` and the emails in `HARPY_ALLOWED_EMAILS` can sign in. Matching ignores case and surrounding spaces.
+Anyone can sign in with Vercel, and signing in asks the owner for access. The owner approves, rejects or removes people on Access, in the sidebar, which shows the waiting count. An approved person gets their own empty brand. Remove takes effect on their next request.
 
 ```bash
 printf '%s' "owner@example.com" | vercel env add HARPY_OWNER_EMAIL production preview development
 printf '%s' "a@example.com,b@example.com" | vercel env add HARPY_ALLOWED_EMAILS production preview development
 ```
 
-An email that is not allowed never gets an account. The owner must sign in once before other allowed emails can use harpy, because the owner's brand is created at the owner's first sign-in.
+Matching ignores case and surrounding spaces. `HARPY_ALLOWED_EMAILS` is optional and only sets the starting status of an email the first time it signs in.
 
 ## Encryption Key
 
@@ -406,7 +406,7 @@ HARPY_EVAL_AS_OWNER=1 pnpm evals
 
 ## Stage 3: WhatsApp and Slack
 
-Stage 3 adds WhatsApp as a second way to talk to harpy: text, voice notes and photos in, drafts back as review cards with Approve, Edit and Skip buttons. It also lets a linked Slack user act as the owner. Nothing publishes; Approve still marks a draft approved and it waits in Studio under Up next. Follow the [WhatsApp setup runbook](whatsapp-setup.md) for the Meta side.
+Stage 3 adds WhatsApp as a second way to talk to harpy: text, voice notes and photos in, drafts back as review cards with Approve, Edit and Skip buttons. It also lets a linked Slack user act as themselves, with their own brand (teammates who joined the owner's brand earlier keep it). Nothing publishes; Approve still marks a draft approved and it waits in Studio under Up next. Follow the [WhatsApp setup runbook](whatsapp-setup.md) for the Meta side.
 
 ### Deploy notes
 
@@ -463,6 +463,31 @@ Tick an item only when you observe it.
 8. Around day 50 after connecting LinkedIn, confirm the morning WhatsApp reconnect reminder arrives.
 9. In the Vercel project settings, confirm the function max duration is 300 seconds.
 
+## Access requests
+
+Anyone can sign in with Vercel, and signing in is the request. The owner approves, rejects or removes people on Access. Each approved person gets their own brand, Slack threads stay with the brand that started them, and a removed person's background jobs are held.
+
+### Deploy notes
+
+- Migration `0013_access_requests` only adds `user_access` and `slack_thread`. Nothing existing is altered.
+- The owner has already run `pnpm db:migrate:production` from this branch, so production has `0012` and `0013`. Nothing to run before merging. Anyone redeploying elsewhere runs `pnpm db:migrate:production`, which also applies `0012` if stage 4's migration hasn't run yet.
+- There are no new env vars.
+- Every existing person starts as waiting the next time they open harpy, unless they are the owner or are listed in `HARPY_ALLOWED_EMAILS`.
+- A removed person's scheduled posts and WhatsApp messages are held and checked again hourly (`HELD_JOB_DELAY_MS` in `lib/jobs/handlers.ts`).
+- Rollback: reverting the merge brings back the env allowlist. The two new tables stay unused.
+
+### Access requests owner checklist
+
+Tick an item only when you observe it.
+
+1. Merge. The migration is already applied.
+2. Sign in as the owner. Your brand looks as before, and the sidebar shows Access. If you see the waiting screen instead, use the [troubleshooting fix](#troubleshooting) below.
+3. In a private window, sign in with a second Vercel account. It shows "Your request is with the owner" with that account's email. Your sidebar shows Access with 1 after a reload.
+4. Approve it. Reload the private window. The test account gets the Studio with an empty brand: none of your drafts, ideas, voice, media, chats or channels.
+5. Remove it. Its next action fails, and a reload shows "Your request wasn't approved". It stays under Rejected.
+6. On the waiting screen, "Use a different Vercel account" signs out. After you sign out at vercel.com, signing in lets you pick another account.
+7. If Slack is set up: approve the test account again, link its Slack on Channels, and mention harpy in one of your own harpy threads from it. harpy answers "This thread belongs to someone else's harpy. Message me directly." Then remove it again.
+
 ## Troubleshooting
 
 If chat is disabled and says setup is required, check the tooltip. Missing migrations will show as `database migrations`. Run:
@@ -479,7 +504,12 @@ If sign-in redirects to an auth error after the OAuth consent screen, confirm th
 
 If `pnpm db:migrate` says `DATABASE_URL` is missing, either run `pnpm db:migrate:production` for production or pull a Development-scoped Neon env var into `.env.local`.
 
-If sign-in says harpy is private, add the email to `HARPY_ALLOWED_EMAILS` and redeploy.
+If you sign in as the owner and see "Your request is with the owner", the email on that screen is the one Vercel returned. Set `HARPY_OWNER_EMAIL` to exactly that email, one environment per line, then redeploy:
+
+```bash
+vercel env update HARPY_OWNER_EMAIL production --value "<email>" --yes
+vercel env update HARPY_OWNER_EMAIL preview --value "<email>" --yes
+```
 
 If rate limiting setup is missing, provision Upstash Redis and pull env vars again.
 
@@ -519,12 +549,9 @@ These checks need real credentials (Better Auth, Blob token, encryption key, AI 
 - The production upgrade followed [deploy first, then migrate](#production-deploy-first-then-migrate): the `pre-harpy-v2` Neon branch exists, harpy-v2 was deployed before `pnpm db:migrate:production` ran, and between the two the app showed "Run database migrations".
 - After the migrations, chat is enabled and a chat from before the upgrade opens read-only.
 
-### Allowlist
+### Access requests
 
-- The owner email signs in.
-- An email in `HARPY_ALLOWED_EMAILS` signs in after the owner has signed in once.
-- Any other Vercel account is refused with the "harpy is private to its owner" message and no `user` row is created.
-- Removing an email from `HARPY_ALLOWED_EMAILS` and redeploying locks that account out of chat.
+- Work through the [access requests owner checklist](#access-requests-owner-checklist).
 
 ### Blob images
 

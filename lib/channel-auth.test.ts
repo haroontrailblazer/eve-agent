@@ -5,7 +5,9 @@ const linkIdentity = vi.fn();
 const findUserIdByEmail = vi.fn();
 const ensureOwnerBrand = vi.fn();
 const isBrandMember = vi.fn();
+const isApproved = vi.fn();
 
+vi.mock("@/lib/access/status", () => ({ isApproved: (...args: unknown[]) => isApproved(...args) }));
 vi.mock("@/lib/db/channel-identities", () => ({
   findLinkedIdentity: (...args: unknown[]) => findLinkedIdentity(...args),
   linkIdentity: (...args: unknown[]) => linkIdentity(...args),
@@ -34,6 +36,7 @@ beforeEach(() => {
   findUserIdByEmail.mockReset();
   ensureOwnerBrand.mockReset();
   isBrandMember.mockReset().mockResolvedValue(true);
+  isApproved.mockReset().mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -67,11 +70,12 @@ describe("resolveChannelAuth", () => {
     expect(Object.values(auth?.attributes ?? {}).every((v) => typeof v === "string")).toBe(true);
   });
 
-  it("returns null when the email is no longer allowed", async () => {
-    vi.stubEnv("HARPY_OWNER_EMAIL", "someone-else@example.com");
+  it("returns null when the linked user is not approved", async () => {
+    isApproved.mockResolvedValue(false);
     findLinkedIdentity.mockResolvedValue(identity);
 
     expect(await resolveChannelAuth({ channel: "whatsapp", externalId: "14155550100" })).toBeNull();
+    expect(isApproved).toHaveBeenCalledWith({ email: "owner@example.com", id: "user-1" });
   });
 
   it("returns null when the user is no longer a brand member", async () => {

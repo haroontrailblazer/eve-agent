@@ -5,26 +5,32 @@ import {
   type SlackMessage,
   slackChannel,
 } from "eve/channels/slack";
-import { decideSlackInbound, resolveSlackAuth } from "@/lib/slack-auth";
+import { decideSlackInbound, resolveSlackInputAuth, slackThreadKey } from "@/lib/slack-auth";
 
 // SLACK_CONNECTOR is the UID returned by `vercel connect create slack`.
 // For local setup, create a connector with:
 // `vercel connect create slack --name eve-chat-template --triggers`.
 const slackConnector = process.env.SLACK_CONNECTOR ?? "slack/eve-chat-template";
 
-// Linked Slack users run as the owner principal; everyone else gets a hint in
-// DMs and mentions, and silence elsewhere. Other channel messages count only
-// in a thread harpy is already in. A failure drops the message.
+// Approved, linked Slack users run as their own brand's principal; everyone
+// else gets a hint in DMs and mentions, and silence elsewhere. Other channel
+// messages count only in a thread harpy is already in. A thread stays with the
+// brand that started it (threads from before that belong to the owner's), so
+// someone from another brand gets a pointer to DMs, or silence for a plain
+// message, and cannot resume the thread through an approval click either.
+// A failure drops the message.
 async function admit(
   ctx: SlackInboundMessageContext,
   message: SlackMessage,
-  kind: { readonly isDirect: boolean; readonly isMention: boolean; readonly isSubscribed?: boolean },
+  kind: { readonly isDirect: boolean; readonly isMention: boolean },
 ) {
   try {
     const decision = await decideSlackInbound({
       defaultAuth: defaultSlackAuth(message, ctx),
       text: message.text,
       ...kind,
+      isSubscribed: () => ctx.isSubscribed(),
+      threadKey: slackThreadKey(message.channelId, message.threadTs),
     });
 
     if (decision.kind === "turn") {
@@ -52,12 +58,21 @@ export default slackChannel({
   onAppMention: (ctx, message) => admit(ctx, message, { isDirect: false, isMention: true }),
   // eve keeps mentions of harpy out of onMessage (onAppMention takes them), so
   // this is a plain channel message.
-  onMessage: async (ctx, message) =>
-    admit(ctx, message, { isDirect: false, isMention: false, isSubscribed: await ctx.isSubscribed() }),
-  // A resumed approval keeps the linked principal, not the raw Slack one.
+  onMessage: (ctx, message) => admit(ctx, message, { isDirect: false, isMention: false }),
+  // A resumed approval keeps the linked principal, not the raw Slack one, and
+  // only the brand that owns the thread may resume it.
   onInputResponse: async (ctx) => {
-    const auth = await resolveSlackAuth(ctx.defaultAuth);
+    try {
+      const auth = await resolveSlackInputAuth({
+        defaultAuth: ctx.defaultAuth,
+        threadKey: slackThreadKey(ctx.slack.channelId, ctx.slack.threadTs),
+      });
 
-    return auth ? { auth } : null;
+      return auth ? { auth } : null;
+    } catch (error) {
+      console.error("slack input response failed", error);
+
+      return null;
+    }
   },
 });
