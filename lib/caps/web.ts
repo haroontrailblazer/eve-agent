@@ -51,8 +51,11 @@ export async function checkWebSend(input: {
   return daily.ok ? { allowed: true } : { allowed: false, message: CAP_COPY.cloudTurns, retryAfter: 0 };
 }
 
-// True the first time a message is seen, false for a repeat within a minute. eve's client
+// True the first time a message is seen, false for a repeat within eve's retry window. eve's client
 // retries a send on 409 session_not_ready after auth has run, and one message must count once.
+// eve's client stops retrying a follow-up after 20 s.
+const MESSAGE_CLAIM_SECONDS = 20;
+
 export async function claimMessageOnce(input: {
   readonly userId: string;
   readonly fingerprint: string;
@@ -63,7 +66,19 @@ export async function claimMessageOnce(input: {
     return true;
   }
 
-  const claimed = await client.set(`eve:msg:${input.userId}:${input.fingerprint}`, "1", { ex: 60, nx: true });
+  const claimed = await client.set(`eve:msg:${input.userId}:${input.fingerprint}`, "1", { ex: MESSAGE_CLAIM_SECONDS, nx: true });
 
   return claimed !== null;
+}
+
+// Frees a claim when the spend refused or failed, so the next attempt is checked again.
+export async function releaseMessageClaim(input: {
+  readonly userId: string;
+  readonly fingerprint: string;
+}): Promise<void> {
+  const client = getRedis();
+
+  if (client) {
+    await client.del(`eve:msg:${input.userId}:${input.fingerprint}`);
+  }
 }

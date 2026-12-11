@@ -6,6 +6,7 @@ const getBrandIdForUser = vi.fn();
 const spendDailyCap = vi.fn();
 const enforceRateLimit = vi.fn();
 const claimMessageOnce = vi.fn();
+const releaseMessageClaim = vi.fn();
 
 vi.mock("@/lib/auth", () => ({
   auth: { api: { getSession: (...args: unknown[]) => getSession(...args) } },
@@ -22,6 +23,7 @@ vi.mock("@/lib/caps/daily", () => ({
 vi.mock("@/lib/caps/web", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/caps/web")>()),
   claimMessageOnce: (...args: unknown[]) => claimMessageOnce(...args),
+  releaseMessageClaim: (...args: unknown[]) => releaseMessageClaim(...args),
 }));
 vi.mock("@/lib/rate-limit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/rate-limit")>()),
@@ -41,6 +43,9 @@ beforeEach(() => {
   spendDailyCap.mockReset().mockResolvedValue({ ok: true });
   enforceRateLimit.mockReset().mockResolvedValue(undefined);
   const seen = new Set<string>();
+  releaseMessageClaim.mockReset().mockImplementation(async ({ fingerprint, userId }: { fingerprint: string; userId: string }) => {
+    seen.delete(`${userId}:${fingerprint}`);
+  });
   claimMessageOnce.mockReset().mockImplementation(async ({ fingerprint, userId }: { fingerprint: string; userId: string }) => {
     const key = `${userId}:${fingerprint}`;
     const fresh = !seen.has(key);
@@ -170,6 +175,35 @@ describe("betterAuthEveAuth", () => {
     await betterAuthEveAuth?.(post("/eve/v1/session/s1", { message: "hi again" }));
 
     expect(enforceRateLimit).toHaveBeenCalledTimes(2);
+    expect(spendDailyCap).toHaveBeenCalledTimes(2);
+  });
+
+  it("a refused message resent within the window is refused again", async () => {
+    spendDailyCap.mockResolvedValue({ ok: false, message: "x", retryAfter: 100 });
+
+    await rejection(post("/eve/v1/session/s1", { message: "hi" }));
+    const second = await rejection(post("/eve/v1/session/s1", { message: "hi" }));
+
+    expect(second).toBeInstanceOf(ForbiddenError);
+    expect(spendDailyCap).toHaveBeenCalledTimes(2);
+    expect(releaseMessageClaim).toHaveBeenCalledTimes(2);
+  });
+
+  it("a create is never deduped", async () => {
+    await betterAuthEveAuth?.(post("/eve/v1/session", { message: "hi" }));
+    await betterAuthEveAuth?.(post("/eve/v1/session", { message: "hi" }));
+
+    expect(claimMessageOnce).not.toHaveBeenCalled();
+    expect(spendDailyCap).toHaveBeenCalledTimes(2);
+  });
+
+  it("a thrown spend releases the claim", async () => {
+    spendDailyCap.mockRejectedValueOnce(new Error("redis down"));
+
+    await rejection(post("/eve/v1/session/s1", { message: "hi" }));
+    await betterAuthEveAuth?.(post("/eve/v1/session/s1", { message: "hi" }));
+
+    expect(releaseMessageClaim).toHaveBeenCalledTimes(1);
     expect(spendDailyCap).toHaveBeenCalledTimes(2);
   });
 });

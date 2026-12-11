@@ -48,3 +48,8 @@ export async function messageFingerprint(request: Request): Promise<string> {
     return randomUUID();
   }
 }
+
+// POST /eve/v1/session/:id, as opposed to a create at /eve/v1/session.
+export function isFollowUpSend(request: Request): boolean {
+  return request.method === "POST" && /\/v1\/session\/[^/]+\/?$/.test(new URL(request.url).pathname);
+}

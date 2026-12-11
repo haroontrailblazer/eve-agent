@@ -18,7 +18,7 @@ vi.mock("@/lib/caps/daily", () => ({
 }));
 
 import { CAP_COPY } from "@/lib/caps/limits";
-import { CHAT_SEND_LIMIT, CHAT_SEND_WINDOW_SECONDS, checkWebSend, claimMessageOnce } from "@/lib/caps/web";
+import { CHAT_SEND_LIMIT, CHAT_SEND_WINDOW_SECONDS, checkWebSend, claimMessageOnce, releaseMessageClaim } from "@/lib/caps/web";
 import { RateLimitError } from "@/lib/rate-limit";
 
 const viewer = { email: "a@x.com", id: "u1", image: null, name: "A" };
@@ -91,7 +91,7 @@ describe("claimMessageOnce", () => {
 
     expect(await claimMessageOnce({ fingerprint: "f", userId: "u1" })).toBe(true);
     expect(await claimMessageOnce({ fingerprint: "f", userId: "u1" })).toBe(false);
-    expect(set).toHaveBeenCalledWith("eve:msg:u1:f", "1", { ex: 60, nx: true });
+    expect(set).toHaveBeenCalledWith("eve:msg:u1:f", "1", { ex: 20, nx: true });
   });
 
   it("is true when Redis is not configured", async () => {
@@ -102,5 +102,20 @@ describe("claimMessageOnce", () => {
     getRedis.mockReturnValue({ set: async () => Promise.reject(new Error("redis down")) });
 
     await expect(claimMessageOnce({ fingerprint: "f", userId: "u1" })).rejects.toThrow("redis down");
+  });
+});
+
+describe("releaseMessageClaim", () => {
+  it("deletes the key", async () => {
+    const del = vi.fn(async () => 1);
+    getRedis.mockReturnValue({ del });
+
+    await releaseMessageClaim({ fingerprint: "f", userId: "u1" });
+
+    expect(del).toHaveBeenCalledWith("eve:msg:u1:f");
+  });
+
+  it("does nothing without Redis", async () => {
+    await expect(releaseMessageClaim({ fingerprint: "f", userId: "u1" })).resolves.toBeUndefined();
   });
 });
