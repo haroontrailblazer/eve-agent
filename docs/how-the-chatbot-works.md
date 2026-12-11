@@ -253,6 +253,12 @@ Delivery statuses (sent, delivered, read, failed) arrive on the same webhook, bu
 
 Slack runs on the same principal. A user makes a code with Link Slack on the Channels page and sends `LINK <code>` to harpy in a Slack DM (`lib/slack-auth.ts`). From then on that Slack user acts as the owner: drafts show as "via Slack" in Studio and Brand voice preferences apply. Approval prompts resumed in Slack keep the linked principal. Someone who isn't linked gets a hint to link in DMs and mentions, and silence elsewhere. In a channel, harpy answers a message without a mention only in a thread it is already in.
 
+## Publishing
+
+Publishing runs outside the chat. Approving and scheduling are server actions in Studio and the Calendar. No agent tool can approve, schedule, retry or publish; `propose_schedule` only suggests a time on a draft that is pending review.
+
+A scheduled draft becomes a `publish_post` row in `scheduled_job`. QStash calls `/jobs/tick` when a job is due, and a heartbeat every 5 minutes covers anything missed. The tick claims due jobs with a conditional update, runs them for up to 240 seconds, and retries a failed job after 1, 5 and 15 minutes. The provider code for X, Threads and LinkedIn lives in `lib/social/providers/`. Tokens are stored encrypted and refreshed under a short Redis lock. When a post is published, fails, or a connection needs renewing, a notify job sends the message on WhatsApp. See [Social setup](social-setup.md) for the apps and QStash.
+
 ## Invariants
 
 - harpy never replies to, transcribes for or starts a turn for a WhatsApp sender with no linked identity.

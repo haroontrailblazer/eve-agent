@@ -33,6 +33,14 @@ Not in stage 2: nothing publishes (Approve marks a draft approved and it waits i
 
 Migration 0011 only adds tables. See the [stage 3 notes and owner checklist](docs/setup-and-deploy.md#stage-3-whatsapp-and-slack).
 
+## Stage 4 status: Publishing
+
+- **Publishing.** Approved drafts post to X, Threads and LinkedIn at the time you set. A QStash job queue runs them, with retries and a daily cap. Setup is in the [social setup runbook](docs/social-setup.md).
+- **Calendar.** A week view and a list view show what is scheduled, with reschedule and retry.
+- **WhatsApp notices.** harpy tells you when a post is live, when it fails (with a Retry button) and when a LinkedIn connection needs renewing.
+
+Migration 0012 only adds tables and one column. See the [stage 4 notes and owner checklist](docs/setup-and-deploy.md#stage-4-publishing).
+
 ## Setup
 
 Requirements: Node.js 24 or newer, pnpm 10.12.4 (through Corepack), a Vercel account.

@@ -38,6 +38,10 @@ The commands below use `vercel`. If you do not have a global install, replace `v
 | `HARPY_WHATSAPP_ALLOWED_NUMBERS` | for WhatsApp | Your number(s), digits only, comma-separated. These link on first contact. |
 | `HARPY_WHATSAPP_NUMBER` | for WhatsApp | The number people message, digits only. Builds the wa.me link on Channels. |
 | `REDIS_URL` | for WhatsApp | A `rediss://` TCP URL for the Chat SDK state. Without it the state is kept in memory. |
+| `X_CLIENT_ID`, `X_CLIENT_SECRET` | for X | OAuth 2.0 confidential client. Both must be set or X shows "Not set up yet". |
+| `THREADS_APP_ID`, `THREADS_APP_SECRET` | for Threads | The Threads app. Both must be set. |
+| `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | for LinkedIn | The LinkedIn app. Both must be set. |
+| `QSTASH_URL`, `QSTASH_TOKEN`, `QSTASH_CURRENT_SIGNING_KEY`, `QSTASH_NEXT_SIGNING_KEY` | for publishing | QStash wakes the job queue. Without them nothing publishes on its own. |
 
 `.env.example` lists the harpy variables with a one-line comment each.
 
@@ -429,6 +433,34 @@ Tick an item only when you observe it.
 10. On the Channels page, choose Link Slack, then DM harpy in Slack `LINK <code>`. Then ask in Slack "draft a LinkedIn post about our hiring mistakes". It appears in Studio as "via Slack", and your Brand voice preferences apply.
 11. Send `/new`. You get "Started a new conversation." If nothing comes back, `/new` doesn't work on this eve version. Tell the builder, who removes the command. (It relies on a route wrapper that has not been run against a live eve session yet.)
 12. After the deploy, open the Channels page and look at the Messaging section (WhatsApp and Slack cards), then open Studio and look at the "Send to WhatsApp" button on an idea. Neither has been seen rendering yet, because the dev server can't run locally. Tell the builder if either looks wrong.
+
+## Stage 4: Publishing
+
+Stage 4 adds publishing to X, Threads and LinkedIn. Approve still marks a draft approved. Scheduling a draft puts it on the Calendar, and a job queue posts it at the time. harpy tells you on WhatsApp when a post is live, when it fails (with a Retry button) and when a connection needs you. Follow the [social setup runbook](social-setup.md) for each app and for QStash.
+
+### Deploy notes
+
+- New env vars: the X, Threads, LinkedIn and `QSTASH_*` variables in the table at the top of this guide. A platform without its pair shows "Not set up yet".
+- Migration `0012_publishing` only adds tables and one column. Nothing existing is altered, so the owner can run it before merging with `! pnpm db:migrate:production` (the `!` runs it from the Claude Code prompt; in a terminal, type `pnpm db:migrate:production`). Ask before any deploy or merge.
+- Order: run the migration, then merge and deploy, then set the env vars and redeploy, then run `pnpm jobs:setup` once. It creates the `harpy-heartbeat` QStash schedule (every 5 minutes, about 288 messages a day, inside the free 1,000).
+- Connecting an account needs Redis for the `social:oauth:<state>` key (10 minutes). Production already has Redis.
+- The tick at `/jobs/tick` runs for up to 240 seconds. In the Vercel project settings, under Functions, confirm the max duration is 300 seconds (the Fluid compute default on Hobby).
+- A brand publishes at most 25 posts in a rolling 24 hours. A failed publish retries after 1, 5 and 15 minutes before it gives up and tells you.
+- Add no eve `defineSchedule` files. QStash is the clock, so this fits Vercel Hobby.
+
+### Stage 4 owner checklist
+
+Tick an item only when you observe it.
+
+1. On Channels, connect X, Threads and LinkedIn.
+2. Test X first. Approve a two-part X thread drafted for "now" and confirm both parts post as a chain. This checks the self-reply rule, which has not been confirmed yet.
+3. Approve a Threads draft with an image. Confirm it posts with the image.
+4. Approve a LinkedIn draft for 10 minutes ahead. Confirm it posts within a minute of that time.
+5. Disconnect X while an X post is scheduled. Confirm the post moves to "Waiting for an account". Reconnect X and confirm it is scheduled again.
+6. Force a failure, for example approve an X post longer than 280 characters on an account without Premium. Confirm the WhatsApp failure message arrives, then tap Retry.
+7. Open the Calendar. Check the week and list views, and reschedule a post.
+8. Around day 50 after connecting LinkedIn, confirm the morning WhatsApp reconnect reminder arrives.
+9. In the Vercel project settings, confirm the function max duration is 300 seconds.
 
 ## Troubleshooting
 
