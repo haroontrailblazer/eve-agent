@@ -72,7 +72,7 @@ export async function skipDraft(
   input: Target & { readonly expectedRevision: number; readonly expectedStatus?: DraftState },
 ): Promise<ReviewResult> {
   const result = await db.execute(sql`
-update "draft" set "status" = 'skipped', "updated_at" = now()
+update "draft" set "status" = 'skipped', "approved_at" = null, "approved_via" = null, "updated_at" = now()
 where "id" = ${input.draftId} and "brand_id" = ${input.brandId} and "revision" = ${input.expectedRevision} and "status" in (${statusList(ACTION_FROM_STATES.skip)})${expectedStatusGuard(input.expectedStatus)}
 returning *`);
   return resolve(result.rows, input, input.expectedRevision, "skip", input.expectedStatus ?? null);

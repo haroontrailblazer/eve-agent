@@ -352,6 +352,7 @@ describe("brand scoping", () => {
     const text = render(mocks.wheres[0]);
     expect(text).toContain('"brand_id" = $');
     expect(text).toContain('"revision" = $');
+    expect(text).toContain('"status" = $');
   });
 
   it("setPieceMedia filters on brand_id and reports no match", async () => {

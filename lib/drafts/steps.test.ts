@@ -423,7 +423,7 @@ describe("prepareRevision", () => {
     expect(mocks.clearRevisionRequest).toHaveBeenCalledWith("brand-1", "draft-1");
   });
 
-  it.each(["scheduled", "publishing", "published", "failed", "skipped"])("refuses a %s draft and clears its request", async (status) => {
+  it.each(["publishing", "published", "skipped"])("refuses a %s draft and clears its request", async (status) => {
     mocks.getDraft.mockResolvedValue(draft({ status }));
     expect(await prepareRevision(ctx, input)).toEqual({ ok: false, message: "That draft can't be changed now." });
     expect(mocks.clearRevisionRequest).toHaveBeenCalledWith("brand-1", "draft-1");

@@ -260,7 +260,7 @@ export async function setDraftMedia(input: {
   const rows = await db
     .update(draft)
     .set({ mediaIds: [...input.mediaIds], updatedAt: sql`now()` })
-    .where(and(eq(draft.id, input.draftId), eq(draft.brandId, input.brandId), eq(draft.revision, input.revision)))
+    .where(and(eq(draft.id, input.draftId), eq(draft.brandId, input.brandId), eq(draft.revision, input.revision), eq(draft.status, "pending_review")))
     .returning({ id: draft.id });
   return rows.length > 0;
 }

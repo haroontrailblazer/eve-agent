@@ -260,6 +260,14 @@ describe("stale and status guards", () => {
     ).toMatchObject({ ok: false, reason: "stale" });
   });
 
+  it("skipDraft clears the approval fields", async () => {
+    mocks.execute.mockResolvedValue({ rows: [rawRow()] });
+    await skipDraft({ brandId: "b1", draftId: "d1", expectedRevision: 2 });
+    const text = render(mocks.execute.mock.calls[0][0]);
+    expect(text).toContain('"approved_at" = null');
+    expect(text).toContain('"approved_via" = null');
+  });
+
   it("the status = predicate is rendered only when expectedStatus is given", async () => {
     mocks.execute.mockResolvedValue({ rows: [rawRow()] });
     await approveDraft({ brandId: "b1", draftId: "d1", expectedRevision: 2, via: "web" });
