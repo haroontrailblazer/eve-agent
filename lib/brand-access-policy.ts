@@ -3,19 +3,15 @@
 
 export type BrandAccessDecision =
   | { readonly kind: "use-member-brand"; readonly brandId: string }
-  | { readonly kind: "ensure-owner-brand"; readonly ownerUserId: string }
-  | { readonly kind: "join-owner-brand"; readonly ownerUserId: string }
-  | { readonly kind: "deny"; readonly reason: "not_allowed" | "owner_not_signed_in" };
+  | { readonly kind: "ensure-own-brand"; readonly userId: string }
+  | { readonly kind: "deny"; readonly reason: "not_allowed" };
 
 export function decideBrandAccess(input: {
   readonly userId: string;
-  readonly userEmail: string;
-  readonly allowed: boolean;
+  readonly approved: boolean;
   readonly memberBrandId: string | null;
-  readonly ownerEmail: string | null;
-  readonly ownerUserId: string | null;
 }): BrandAccessDecision {
-  if (!input.allowed) {
+  if (!input.approved) {
     return { kind: "deny", reason: "not_allowed" };
   }
 
@@ -23,13 +19,5 @@ export function decideBrandAccess(input: {
     return { kind: "use-member-brand", brandId: input.memberBrandId };
   }
 
-  if (input.ownerEmail && input.userEmail.trim().toLowerCase() === input.ownerEmail) {
-    return { kind: "ensure-owner-brand", ownerUserId: input.userId };
-  }
-
-  if (!input.ownerUserId) {
-    return { kind: "deny", reason: "owner_not_signed_in" };
-  }
-
-  return { kind: "join-owner-brand", ownerUserId: input.ownerUserId };
+  return { kind: "ensure-own-brand", userId: input.userId };
 }

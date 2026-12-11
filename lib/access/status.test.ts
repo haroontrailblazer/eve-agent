@@ -2,8 +2,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const store = vi.hoisted(() => ({ findAccessStatus: vi.fn(), createAccessRow: vi.fn() }));
 vi.mock("@/lib/access/store", () => store);
+const brands = vi.hoisted(() => ({ findBrandOwner: vi.fn() }));
+vi.mock("@/lib/db/brands", () => brands);
 
-import { ACCESS_TRANSITIONS, getAccessStatus, isApproved } from "@/lib/access/status";
+import {
+  ACCESS_TRANSITIONS,
+  getAccessStatus,
+  isApproved,
+  isBrandOwnerApproved,
+} from "@/lib/access/status";
 
 beforeEach(() => {
   vi.unstubAllEnvs();
@@ -71,5 +78,23 @@ describe("ACCESS_TRANSITIONS", () => {
       reject: { from: ["pending"], to: "rejected" },
       remove: { from: ["approved"], to: "rejected" },
     });
+  });
+});
+
+describe("isBrandOwnerApproved", () => {
+  it("is false when the owner's stored status is rejected", async () => {
+    brands.findBrandOwner.mockResolvedValue({ id: "u1", email: "new@x.com" });
+    store.findAccessStatus.mockResolvedValue("rejected");
+    await expect(isBrandOwnerApproved("b1")).resolves.toBe(false);
+  });
+
+  it("is false when the brand has no owner", async () => {
+    brands.findBrandOwner.mockResolvedValue(null);
+    await expect(isBrandOwnerApproved("b1")).resolves.toBe(false);
+  });
+
+  it("is true for the owner's email", async () => {
+    brands.findBrandOwner.mockResolvedValue({ id: "u-o", email: "owner@x.com" });
+    await expect(isBrandOwnerApproved("b1")).resolves.toBe(true);
   });
 });

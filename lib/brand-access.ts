@@ -1,18 +1,11 @@
-import { getOwnerEmail, isEmailAllowed } from "@/lib/allowlist";
+import { isApproved } from "@/lib/access/status";
 import { decideBrandAccess } from "@/lib/brand-access-policy";
-import {
-  addBrandMember,
-  ensureOwnerBrand,
-  findBrandIdForMember,
-  findUserIdByEmail,
-} from "@/lib/db/brands";
+import { ensureOwnerBrand, findBrandIdForMember } from "@/lib/db/brands";
 
-type BrandAccessErrorCode = "not_allowed" | "owner_not_signed_in";
+type BrandAccessErrorCode = "not_allowed";
 
 const BRAND_ACCESS_MESSAGES: Record<BrandAccessErrorCode, string> = {
-  not_allowed: "This account is not allowed to use harpy.",
-  owner_not_signed_in:
-    "harpy's owner has not signed in yet. Ask them to sign in once, then try again.",
+  not_allowed: "This account doesn't have access to harpy.",
 };
 
 export class BrandAccessError extends Error {
@@ -28,13 +21,20 @@ export class BrandAccessError extends Error {
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const brandIdCache = new Map<string, { readonly brandId: string; readonly expiresAt: number }>();
 
-// The brand a signed-in user works in, creating the owner's brand and the
-// user's membership on first use. Throws BrandAccessError when the user may
-// not have one. Successful lookups are cached in-process for five minutes.
+// The brand a signed-in user works in, creating their own brand on first use.
+// Access status is checked on every call, before the cache, so a removed person
+// is refused at once. Throws BrandAccessError when the user may not have a
+// brand. Successful lookups are cached in-process for five minutes.
 export async function getBrandIdForUser(user: {
   readonly id: string;
   readonly email: string;
 }): Promise<string> {
+  const approved = await isApproved(user);
+
+  if (!approved) {
+    throw new BrandAccessError("not_allowed");
+  }
+
   const cached = brandIdCache.get(user.id);
 
   if (cached && cached.expiresAt > Date.now()) {
@@ -42,16 +42,7 @@ export async function getBrandIdForUser(user: {
   }
 
   const memberBrandId = await findBrandIdForMember(user.id);
-  const ownerEmail = getOwnerEmail();
-  const ownerUserId = !memberBrandId && ownerEmail ? await findUserIdByEmail(ownerEmail) : null;
-  const decision = decideBrandAccess({
-    userId: user.id,
-    userEmail: user.email,
-    allowed: isEmailAllowed(user.email),
-    memberBrandId,
-    ownerEmail,
-    ownerUserId,
-  });
+  const decision = decideBrandAccess({ userId: user.id, approved, memberBrandId });
 
   let brandId: string;
 
@@ -61,12 +52,8 @@ export async function getBrandIdForUser(user: {
     case "use-member-brand":
       brandId = decision.brandId;
       break;
-    case "ensure-owner-brand":
-      brandId = (await ensureOwnerBrand(decision.ownerUserId)).id;
-      break;
-    case "join-owner-brand":
-      brandId = (await ensureOwnerBrand(decision.ownerUserId)).id;
-      await addBrandMember({ brandId, userId: user.id, role: "member" });
+    case "ensure-own-brand":
+      brandId = (await ensureOwnerBrand(decision.userId)).id;
       break;
   }
 

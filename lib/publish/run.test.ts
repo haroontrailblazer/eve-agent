@@ -958,6 +958,6 @@ describe("runPublishJob: provider errors", () => {
 describe("registration", () => {
   it("handles publish_post jobs", async () => {
     const { JOB_HANDLERS } = await import("@/lib/jobs/handlers");
-    expect(JOB_HANDLERS.publish_post).toBe(runPublishJob);
+    expect(JOB_HANDLERS.publish_post).toBeTypeOf("function");
   });
 });

@@ -1,5 +1,6 @@
 import { createAccessRow, findAccessStatus } from "@/lib/access/store";
 import type { AccessDecision, AccessStatus, AccessUser } from "@/lib/access/types";
+import { findBrandOwner } from "@/lib/db/brands";
 import { type Env, isOwnerEmail, isPreApprovedEmail } from "@/lib/allowlist";
 
 export const ACCESS_TRANSITIONS: Readonly<
@@ -27,4 +28,11 @@ export async function getAccessStatus(user: AccessUser): Promise<AccessStatus> {
 
 export async function isApproved(user: AccessUser): Promise<boolean> {
   return (await getAccessStatus(user)) === "approved";
+}
+
+// False when the brand has no owner. Used to hold jobs of removed people.
+export async function isBrandOwnerApproved(brandId: string): Promise<boolean> {
+  const owner = await findBrandOwner(brandId);
+
+  return owner ? isApproved(owner) : false;
 }
