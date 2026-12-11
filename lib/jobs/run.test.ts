@@ -10,7 +10,7 @@ const store = vi.hoisted(() => ({
 
 vi.mock("@/lib/jobs/store", () => store);
 
-const { runDueJobs } = await import("@/lib/jobs/run");
+const { runDueJobs, safeJobError } = await import("@/lib/jobs/run");
 
 const NOW = new Date("2026-12-11T10:00:00.000Z");
 
@@ -170,5 +170,38 @@ describe("runDueJobs", () => {
     expect(logged).toContain("token_upkeep");
     expect(logged).toContain("j1");
     expect(logged).not.toContain("secret-token");
+  });
+
+  it("redacts token-like runs and caps the stored error", async () => {
+    queue([job({ attempts: 1 })]);
+    await runDueJobs({
+      handlers: {
+        token_upkeep: async () => {
+          throw new Error("denied Bearer abcdefghijklmnopqrstuvwxyz0123456789");
+        },
+      },
+      budgetMs: 10_000,
+      now,
+    });
+    const stored = store.releaseJob.mock.calls[0][2].error as string;
+    expect(stored).not.toContain("abcdefghijklmnopqrstuvwxyz0123456789");
+    expect(stored).toContain("[redacted]");
+  });
+
+  it("redacts outcome error strings too", async () => {
+    queue([job()]);
+    await runDueJobs({
+      handlers: { token_upkeep: async () => ({ kind: "failed", error: "x".repeat(500) }) },
+      budgetMs: 10_000,
+      now,
+    });
+    expect(store.failJob.mock.calls[0][2].length).toBeLessThanOrEqual(200);
+  });
+});
+
+describe("safeJobError", () => {
+  it("caps long messages and keeps short ones", () => {
+    expect(safeJobError(new Error("a b ".repeat(200))).length).toBeLessThanOrEqual(200);
+    expect(safeJobError("rate limited")).toBe("rate limited");
   });
 });

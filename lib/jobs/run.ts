@@ -5,6 +5,13 @@ export const JOB_LEASE_MS = 300_000;
 export const JOB_RETRY_DELAYS_MS = [60_000, 300_000, 900_000] as const;
 export const MAX_JOB_ATTEMPTS = 4;
 
+// Anything written to last_error passes through here: long token-like runs are
+// redacted and the text is capped, so a provider error can't leak a secret.
+export function safeJobError(value: unknown): string {
+  const text = value instanceof Error ? value.message : typeof value === "string" ? value : "Job handler threw.";
+  return text.replace(/[A-Za-z0-9._~+/=-]{24,}/g, "[redacted]").slice(0, 200);
+}
+
 type Tally = { ran: number; retried: number; failed: number };
 
 async function runOne(job: JobRecord, handlers: JobHandlers, now: () => Date, tally: Tally): Promise<void> {
@@ -16,7 +23,7 @@ async function runOne(job: JobRecord, handlers: JobHandlers, now: () => Date, ta
     if (!handler) throw new Error(`No handler for job kind ${job.kind}.`);
     outcome = await handler(job, now());
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Job handler threw.";
+    const message = safeJobError(error);
     if (job.attempts >= MAX_JOB_ATTEMPTS) {
       outcome = { kind: "failed", error: message };
     } else {
@@ -39,11 +46,11 @@ async function runOne(job: JobRecord, handlers: JobHandlers, now: () => Date, ta
       await releaseJob(job.id, token, { at: outcome.at, error: null, resetAttempts: true });
       return;
     case "retry":
-      await releaseJob(job.id, token, { at: outcome.at, error: outcome.error, resetAttempts: true });
+      await releaseJob(job.id, token, { at: outcome.at, error: safeJobError(outcome.error), resetAttempts: true });
       tally.retried += 1;
       return;
     case "failed":
-      await failJob(job.id, token, outcome.error);
+      await failJob(job.id, token, safeJobError(outcome.error));
       tally.failed += 1;
       console.error(`job failed kind=${job.kind} id=${job.id}`);
       return;
