@@ -5,9 +5,11 @@ import {
   CHAT_BOOTSTRAP_SYNC_EVENT,
   type ChatBootstrapSyncDetail,
 } from "@/app/_components/agent-chat-events";
+import type { ViewerAccess } from "@/lib/access/types";
 import type { ChatListItem, SetupStatus, Viewer } from "@/lib/chat/types";
 
 export function AgentChatBootstrapSync({
+  access,
   chats,
   nextCursor,
   setupStatus,
@@ -15,6 +17,7 @@ export function AgentChatBootstrapSync({
   viewer,
   whatsappConfigured,
 }: {
+  readonly access: ViewerAccess;
   readonly chats: readonly ChatListItem[];
   readonly nextCursor: string | null;
   readonly setupStatus: SetupStatus;
@@ -24,6 +27,7 @@ export function AgentChatBootstrapSync({
 }) {
   useEffect(() => {
     const detail: ChatBootstrapSyncDetail = {
+      access,
       chats,
       nextCursor,
       setupStatus,
@@ -41,7 +45,7 @@ export function AgentChatBootstrapSync({
         detail,
       }),
     );
-  }, [chats, nextCursor, setupStatus, slackConfigured, viewer, whatsappConfigured]);
+  }, [access, chats, nextCursor, setupStatus, slackConfigured, viewer, whatsappConfigured]);
 
   return null;
 }

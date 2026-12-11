@@ -1,8 +1,10 @@
+import type { ViewerAccess } from "@/lib/access/types";
 import type { ChatListItem, SetupStatus, Viewer } from "@/lib/chat/types";
 
 export const CHAT_BOOTSTRAP_SYNC_EVENT = "eve-chat:bootstrap-sync";
 
 export type ChatBootstrapSyncDetail = {
+  readonly access: ViewerAccess;
   readonly chats: readonly ChatListItem[];
   readonly nextCursor: string | null;
   readonly setupStatus: SetupStatus;

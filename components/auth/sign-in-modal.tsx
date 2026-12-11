@@ -1,6 +1,7 @@
 "use client";
 
 import { SignInButton } from "@/components/auth/sign-in-button";
+import { SIGN_IN_DESCRIPTION, SIGN_IN_TITLE } from "@/lib/access/copy";
 import { HarpyMarkIcon } from "@/components/icons";
 import {
   Dialog,
@@ -30,10 +31,8 @@ export function SignInModal({
           <div className="mb-2 flex size-10 items-center justify-center rounded-full border border-border bg-muted">
             <HarpyMarkIcon className="size-5 text-foreground" />
           </div>
-          <DialogTitle>Sign up or in to get started</DialogTitle>
-          <DialogDescription>
-            Connect your Vercel account to send messages and save sessions.
-          </DialogDescription>
+          <DialogTitle>{SIGN_IN_TITLE}</DialogTitle>
+          <DialogDescription>{SIGN_IN_DESCRIPTION}</DialogDescription>
         </DialogHeader>
         <SignInButton
           callbackPath={callbackPath}
