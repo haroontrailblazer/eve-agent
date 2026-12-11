@@ -29,6 +29,8 @@ const linkIdentity = vi.fn();
 vi.mock("@/lib/db/channel-identities", () => ({
   linkIdentity: (...args: unknown[]) => linkIdentity(...args),
 }));
+const isApproved = vi.fn();
+vi.mock("@/lib/access/status", () => ({ isApproved: (...args: unknown[]) => isApproved(...args) }));
 const findEmailByUserId = vi.fn();
 const isBrandMember = vi.fn();
 vi.mock("@/lib/db/brands", () => ({
@@ -52,6 +54,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   findEmailByUserId.mockResolvedValue("owner@example.com");
   isBrandMember.mockResolvedValue(true);
+  isApproved.mockResolvedValue(true);
 });
 
 describe("parseLinkCommand", () => {
@@ -139,9 +142,9 @@ describe("redeemLinkCode", () => {
     expect(linkIdentity).not.toHaveBeenCalled();
   });
 
-  it("rejects a code whose user is no longer allowed", async () => {
+  it("rejects a code whose user is not approved", async () => {
     const { code } = await createLinkCode({ brandId: "b1", channel: "whatsapp", userId: "u1" });
-    findEmailByUserId.mockResolvedValue("removed@example.com");
+    isApproved.mockResolvedValue(false);
 
     expect(await redeemLinkCode({ channel: "whatsapp", code, externalId: "1" })).toEqual({
       ok: false,

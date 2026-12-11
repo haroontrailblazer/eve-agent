@@ -1,5 +1,5 @@
 import { headers } from "next/headers";
-import { isEmailAllowed } from "@/lib/allowlist";
+import { isApproved } from "@/lib/access/status";
 import { auth } from "@/lib/auth";
 import type { SetupStatus, Viewer } from "@/lib/chat/types";
 import { getSetupStatus } from "@/lib/setup";
@@ -16,9 +16,12 @@ export async function getServerViewer(setupStatus?: SetupStatus): Promise<Viewer
       headers: await headers(),
     });
 
-    // A session cookie for an account that is no longer allowed reads as
-    // signed out.
-    if (!session?.user || !isEmailAllowed(session.user.email)) {
+    // A session for an account that isn't approved (pending, rejected or
+    // removed) reads as signed out. Status is read on every call.
+    if (
+      !session?.user ||
+      !(await isApproved({ email: session.user.email, id: session.user.id }))
+    ) {
       return null;
     }
 

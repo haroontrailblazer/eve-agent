@@ -32,7 +32,7 @@ export async function POST(request: Request) {
       body,
       request,
       onBeforeGenerateToken: async (pathname) => {
-        // getServerViewer already checks the email allowlist.
+        // getServerViewer checks access.
         const viewer = await getServerViewer();
 
         if (!viewer) {

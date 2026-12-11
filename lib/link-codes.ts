@@ -1,5 +1,5 @@
 import { randomInt } from "node:crypto";
-import { isEmailAllowed } from "@/lib/allowlist";
+import { isApproved } from "@/lib/access/status";
 import { findEmailByUserId, isBrandMember } from "@/lib/db/brands";
 import { type ChannelIdentityKind, linkIdentity } from "@/lib/db/channel-identities";
 import { enforceRateLimit, RateLimitError } from "@/lib/rate-limit";
@@ -122,7 +122,11 @@ export async function redeemLinkCode(input: {
 
   const email = await findEmailByUserId(stored.userId);
 
-  if (!email || !isEmailAllowed(email) || !(await isBrandMember(stored.brandId, stored.userId))) {
+  if (
+    !email ||
+    !(await isApproved({ email, id: stored.userId })) ||
+    !(await isBrandMember(stored.brandId, stored.userId))
+  ) {
     return { ok: false, reason: "invalid" };
   }
 

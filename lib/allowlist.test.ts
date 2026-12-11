@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  getAllowedEmails,
   getOwnerEmail,
-  isEmailAllowed,
   isOwnerEmail,
   isPreApprovedEmail,
 } from "@/lib/allowlist";
@@ -32,36 +30,6 @@ describe("getOwnerEmail", () => {
     } finally {
       delete process.env.HARPY_OWNER_EMAIL;
     }
-  });
-});
-
-describe("getAllowedEmails", () => {
-  it("lists the owner first, then HARPY_ALLOWED_EMAILS, deduped and lowercased", () => {
-    expect(getAllowedEmails(env)).toEqual(["o@x.com", "a@x.com", "b@x.com"]);
-  });
-
-  it("is empty when nothing is configured", () => {
-    expect(getAllowedEmails({})).toEqual([]);
-  });
-});
-
-describe("isEmailAllowed", () => {
-  it("allows a listed email in any case", () => {
-    expect(isEmailAllowed("O@X.com", env)).toBe(true);
-  });
-
-  it("rejects an email that is not listed", () => {
-    expect(isEmailAllowed("c@x.com", env)).toBe(false);
-  });
-
-  it("rejects a missing email", () => {
-    expect(isEmailAllowed(null, env)).toBe(false);
-    expect(isEmailAllowed(undefined, env)).toBe(false);
-    expect(isEmailAllowed("  ", env)).toBe(false);
-  });
-
-  it("fails closed when the list is empty", () => {
-    expect(isEmailAllowed("o@x.com", {})).toBe(false);
   });
 });
 

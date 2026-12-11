@@ -1,5 +1,6 @@
 import type { AuthResult } from "eve/channels/auth";
-import { getOwnerEmail, isEmailAllowed } from "@/lib/allowlist";
+import { isApproved } from "@/lib/access/status";
+import { getOwnerEmail } from "@/lib/allowlist";
 import { ensureOwnerBrand, findUserIdByEmail, isBrandMember } from "@/lib/db/brands";
 import {
   type ChannelIdentityKind,
@@ -50,7 +51,10 @@ export async function resolveChannelAuth(input: {
     return null;
   }
 
-  if (!isEmailAllowed(identity.email) || !(await isBrandMember(identity.brandId, identity.userId))) {
+  if (
+    !(await isApproved({ email: identity.email, id: identity.userId })) ||
+    !(await isBrandMember(identity.brandId, identity.userId))
+  ) {
     return null;
   }
 
