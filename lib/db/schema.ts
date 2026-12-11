@@ -9,6 +9,7 @@ import {
   timestamp,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
+import type { AccessStatus } from "@/lib/access/types";
 import type { ClientSessionState, MessageStreamEvent } from "eve/client";
 import type {
   ApprovedVia,
@@ -535,6 +536,29 @@ export const scheduledJob = pgTable(
   ],
 );
 
+// One row per person who signed in to ask for access. Rows are written lazily;
+// the owner has none.
+export const userAccess = pgTable(
+  "user_access",
+  {
+    userId: text("user_id")
+      .primaryKey()
+      .references(() => user.id, { onDelete: "cascade" }),
+    status: text("status").$type<AccessStatus>().notNull(),
+    requestedAt: tstz("requested_at").notNull().defaultNow(),
+    decidedAt: tstz("decided_at"),
+    decidedByUserId: text("decided_by_user_id").references(() => user.id, { onDelete: "set null" }),
+  },
+  (table) => [index("idx_user_access_status_requested").on(table.status, table.requestedAt)],
+);
+
+// The brand a Slack thread belongs to, keyed by eve's continuation address.
+export const slackThread = pgTable("slack_thread", {
+  threadKey: text("thread_key").primaryKey(),
+  brandId: brandIdColumn(),
+  createdAt: tstz("created_at").notNull().defaultNow(),
+});
+
 export type Chat = typeof chat.$inferSelect;
 export type ChatEvent = typeof chatEvent.$inferSelect;
 export type User = typeof user.$inferSelect;
@@ -557,3 +581,5 @@ export type WaMessageMap = typeof waMessageMap.$inferSelect;
 export type SocialAccount = typeof socialAccount.$inferSelect;
 export type PostPublication = typeof postPublication.$inferSelect;
 export type ScheduledJob = typeof scheduledJob.$inferSelect;
+export type UserAccess = typeof userAccess.$inferSelect;
+export type SlackThread = typeof slackThread.$inferSelect;
