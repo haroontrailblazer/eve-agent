@@ -442,7 +442,7 @@ Stage 4 adds publishing to X, Threads and LinkedIn. Approving a draft now schedu
 
 - New env vars: the X, Threads, LinkedIn and `QSTASH_*` variables in the table at the top of this guide. A platform without its pair shows "Not set up yet".
 - Migration `0012_publishing` only adds tables and one column. Nothing existing is altered, so the owner can run it before merging with `! pnpm db:migrate:production` (the `!` runs it from the Claude Code prompt; in a terminal, type `pnpm db:migrate:production`).
-- Drafts approved before stage 4 are not posted automatically unless they are recent. When you connect an account, harpy schedules an approved draft only if it was approved in the last 7 days and its time is less than a day past. The rest stay in the Calendar under "Waiting for an account" until you open each one and Reschedule or Skip it.
+- Drafts approved before stage 4 are not posted automatically unless they are recent. When you connect an account, harpy schedules an approved draft only if it was approved in the last 7 days and either was approved in the last day or its time is less than a day past. The rest stay in the Calendar under "Waiting for an account" until you open each one and Reschedule or Skip it.
 - Order: run the migration, then merge and deploy, then set the env vars and redeploy, then run `pnpm jobs:setup` once. It creates the `harpy-heartbeat` QStash schedule (every 5 minutes, about 288 messages a day, inside the free 1,000).
 - Connecting an account needs Redis for the `social:oauth:<state>` key (10 minutes). Production already has Redis.
 - The tick at `/jobs/tick` runs for up to 240 seconds. In the Vercel project settings, under Functions, confirm the max duration is 300 seconds (the Fluid compute default on Hobby).

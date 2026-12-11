@@ -124,8 +124,11 @@ export async function rescheduleDraft(input: {
   const time = normalizeProposedTime(input.scheduledAt, input.now);
   if (!time.ok) return { ok: false, message: time.message };
 
+  // An explicit Reschedule re-approves an approved draft now, so the waiting
+  // cutoffs in scheduleWaitingDrafts can't strand it. Scheduled and failed
+  // drafts keep their approved_at.
   const result = await db.execute(sql`
-update "draft" set "scheduled_at" = ${time.iso}::timestamptz, "updated_at" = now()
+update "draft" set "scheduled_at" = ${time.iso}::timestamptz, "approved_at" = case when "status" = 'approved' then now() else "approved_at" end, "updated_at" = now()
 where "id" = ${input.draftId} and "brand_id" = ${input.brandId} and "status" in ('approved', 'scheduled', 'failed')
 returning *`);
   const row = result.rows[0];
@@ -145,9 +148,11 @@ export async function cancelPublish(draftId: string): Promise<void> {
 }
 
 // Schedules approved drafts whose account is now active (after a connect, and
-// on every heartbeat). A draft approved more than 7 days ago, or more than a
-// day past its time (scheduled_at, else approved_at), is left approved: it
-// shows under "Waiting for an account" until the owner reschedules or skips it.
+// on every heartbeat). A draft approved more than 7 days ago, or approved more
+// than a day ago and more than a day past its time (scheduled_at, else
+// approved_at), is left approved: it shows under "Waiting for an account"
+// until the owner reschedules or skips it. One approved in the last day is
+// taken whatever its time, so approving while disconnected is never lost.
 export async function scheduleWaitingDrafts(input: {
   brandId?: string;
   platform?: SocialPlatform;
@@ -161,8 +166,7 @@ export async function scheduleWaitingDrafts(input: {
 select d."id", d."brand_id", d."revision" from "draft" d
 join "social_account" a on a."brand_id" = d."brand_id" and a."platform" = d."platform" and a."status" = 'active'
 where d."status" = 'approved'${brandFilter}${platformFilter}
-  and d."approved_at" >= ${approvedAfter}::timestamptz
-  and coalesce(d."scheduled_at", d."approved_at") >= ${dueAfter}::timestamptz
+  and d."approved_at" >= ${approvedAfter}::timestamptz and (d."approved_at" >= ${dueAfter}::timestamptz or coalesce(d."scheduled_at", d."approved_at") >= ${dueAfter}::timestamptz)
 order by d."approved_at"
 limit ${WAITING_BATCH}`);
 
@@ -179,9 +183,11 @@ limit ${WAITING_BATCH}`);
   return scheduled;
 }
 
+// A disconnect sends scheduled posts back to approved. It re-approves them now,
+// so the 7 day cutoff in scheduleWaitingDrafts can't strand them on reconnect.
 export async function unscheduleForPlatform(input: { brandId: string; platform: SocialPlatform }): Promise<number> {
   const result = await db.execute(sql`
-update "draft" set "status" = 'approved', "updated_at" = now()
+update "draft" set "status" = 'approved', "approved_at" = now(), "updated_at" = now()
 where "brand_id" = ${input.brandId} and "platform" = ${input.platform} and "status" = 'scheduled'
 returning "id"`);
   for (const row of result.rows) await cancelPublish(String(row.id));
