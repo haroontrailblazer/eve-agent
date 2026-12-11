@@ -103,3 +103,9 @@ export async function getBrandSettings(
 export async function setBrandTimezone(brandId: string, timezone: string): Promise<void> {
   await db.update(brand).set({ timezone, updatedAt: new Date() }).where(eq(brand.id, brandId));
 }
+
+export async function findOwnedBrandId(userId: string): Promise<string | null> {
+  const rows = await db.select({ id: brand.id }).from(brand).where(eq(brand.ownerUserId, userId)).limit(1);
+
+  return rows[0]?.id ?? null;
+}

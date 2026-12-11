@@ -1,4 +1,7 @@
 import type { AuthResult } from "eve/channels/auth";
+import { getOwnerEmail } from "@/lib/allowlist";
+import { findOwnedBrandId, findUserIdByEmail } from "@/lib/db/brands";
+import { claimSlackThread, findSlackThreadBrand } from "@/lib/db/slack-threads";
 import { resolveChannelAuth } from "@/lib/channel-auth";
 import { parseLinkCommand, redeemLinkCode } from "@/lib/link-codes";
 
@@ -14,6 +17,7 @@ export const SLACK_COPY = {
   linkFailed: "That code didn't work. Make a new one on harpy's Channels page.",
   unlinked:
     "Link your Slack account first: open Channels in harpy, choose Link Slack, and send me the code here.",
+  otherBrandThread: "This thread belongs to someone else's harpy. Message me directly.",
 } as const;
 
 function stringAttribute(auth: SlackAuth, name: string): string | null {
@@ -53,6 +57,20 @@ export async function resolveSlackAuth(defaultAuth: SlackAuth | null): Promise<A
   return resolveChannelAuth({ channel: "slack", externalId, extraAttributes });
 }
 
+// eve's continuation address for a thread, the key a thread's brand is stored under.
+export function slackThreadKey(channelId: string, threadTs: string): string {
+  return `${channelId}:${threadTs}`;
+}
+
+// Every thread from before threads were recorded belongs to the owner's brand,
+// because every brand member used to share it. Null when there is no such brand.
+async function findOwnerBrandId(): Promise<string | null> {
+  const ownerEmail = getOwnerEmail();
+  const ownerUserId = ownerEmail ? await findUserIdByEmail(ownerEmail) : null;
+
+  return ownerUserId ? findOwnedBrandId(ownerUserId) : null;
+}
+
 export type SlackInboundDecision =
   | { readonly kind: "turn"; readonly auth: AuthResult }
   | { readonly kind: "reply"; readonly text: string }
@@ -63,11 +81,15 @@ export async function decideSlackInbound(input: {
   readonly text: string;
   readonly isDirect: boolean;
   readonly isMention: boolean;
-  // Whether the message is in a thread harpy is already in. Read only for a
-  // plain channel message, which harpy answers nowhere else.
-  readonly isSubscribed?: boolean;
+  readonly threadKey: string;
+  // Whether harpy already has a session in this thread. Called lazily, at most once.
+  readonly isSubscribed: () => Promise<boolean>;
 }): Promise<SlackInboundDecision> {
-  if (!input.isDirect && !input.isMention && !input.isSubscribed) {
+  let subscribed: Promise<boolean> | null = null;
+  const isSubscribed = () => (subscribed ??= input.isSubscribed());
+  const addressed = input.isDirect || input.isMention;
+
+  if (!addressed && !(await isSubscribed())) {
     return { kind: "drop" };
   }
 
@@ -84,12 +106,44 @@ export async function decideSlackInbound(input: {
   }
 
   const auth = await resolveSlackAuth(input.defaultAuth);
+  const senderBrandId = auth && typeof auth.attributes.brandId === "string" ? auth.attributes.brandId : null;
 
-  if (auth) {
+  if (!auth || !senderBrandId) {
+    return addressed ? { kind: "reply", text: SLACK_COPY.unlinked } : { kind: "drop" };
+  }
+
+  let threadBrandId = await findSlackThreadBrand(input.threadKey);
+
+  if (!threadBrandId) {
+    // A DM is the sender's own. A thread with a session but no row predates
+    // thread records and is the owner's, whoever speaks first.
+    const legacy = !input.isDirect && (await isSubscribed());
+    const claimFor = legacy ? ((await findOwnerBrandId()) ?? senderBrandId) : senderBrandId;
+
+    threadBrandId = await claimSlackThread(input.threadKey, claimFor);
+  }
+
+  if (threadBrandId === senderBrandId) {
     return { auth, kind: "turn" };
   }
 
-  return input.isDirect || input.isMention
-    ? { kind: "reply", text: SLACK_COPY.unlinked }
-    : { kind: "drop" };
+  return addressed ? { kind: "reply", text: SLACK_COPY.otherBrandThread } : { kind: "drop" };
+}
+
+// A button click or modal answer resumes a session, so it follows the same
+// thread rule as a message. Never claims a thread: a click is not a start.
+export async function resolveSlackInputAuth(input: {
+  readonly defaultAuth: SlackAuth | null;
+  readonly threadKey: string;
+}): Promise<AuthResult | null> {
+  const auth = await resolveSlackAuth(input.defaultAuth);
+  const responderBrandId = auth && typeof auth.attributes.brandId === "string" ? auth.attributes.brandId : null;
+
+  if (!auth || !responderBrandId) {
+    return null;
+  }
+
+  const threadBrandId = (await findSlackThreadBrand(input.threadKey)) ?? (await findOwnerBrandId());
+
+  return threadBrandId === responderBrandId ? auth : null;
 }
