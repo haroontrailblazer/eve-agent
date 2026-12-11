@@ -46,7 +46,7 @@ The owner handed over the how (they asked for decisions to be made for them), so
 ### Access status
 
 - Each user has one access status: `pending`, `approved` or `rejected`.
-- It's stored in a new table, `user_access`: `user_id` (primary key, references `user`, cascade delete), `status`, `requested_at`, `decided_at`, `decided_by_user_id`. Migration 0012 only adds this table, so it can run before the merge.
+- It's stored in a new table, `user_access`: `user_id` (primary key, references `user`, cascade delete), `status`, `requested_at`, `decided_at`, `decided_by_user_id`. A new migration that only adds this table (the number after stage 4's 0012), so it can run before the merge.
 - Status rules, in order:
   1. The owner (email matches `HARPY_OWNER_EMAIL`) is always `approved`, whatever the table says.
   2. Otherwise the `user_access` row decides.
