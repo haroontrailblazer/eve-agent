@@ -72,6 +72,9 @@ export type DraftingPlan = {
   readonly redraft: boolean;
   // The owner's photo: every draft and piece uses it, and no image is generated.
   readonly ownerMediaId: string | null;
+  // False for the local writer: its drafts keep their image prompts, and the
+  // person presses Generate if they want one.
+  readonly generateImages: boolean;
   readonly targets: readonly {
     readonly target: DraftTarget;
     readonly exemplars: WriterBrief["exemplars"];
@@ -205,7 +208,7 @@ type Outcome =
   | { readonly kind: "draft"; readonly summary: DraftSummary; readonly imagePrompt: string | null }
   | { readonly kind: "piece"; readonly summary: PieceSummary; readonly imagePrompt: string | null };
 
-function briefFor(plan: DraftingPlan, entry: PlanTarget): WriterBrief {
+export function briefFor(plan: DraftingPlan, entry: PlanTarget): WriterBrief {
   return {
     target: entry.target,
     now: plan.now,
@@ -370,7 +373,8 @@ function hasPrompt(prompt: string | null): prompt is string {
 }
 
 // Drafts every target in parallel, saves each one, then makes the images in
-// parallel. One target failing never stops the others.
+// parallel when the plan generates them. One target failing never stops the
+// others.
 export async function runDrafting(deps: DraftingDeps, plan: DraftingPlan): Promise<DraftPostsResult> {
   const outcomes = await Promise.all(plan.targets.map((entry) => draftOne(deps, plan, entry)));
   const ownerMediaId = plan.ownerMediaId;
@@ -387,6 +391,7 @@ export async function runDrafting(deps: DraftingDeps, plan: DraftingPlan): Promi
         await attachOwnerPhoto(() => deps.attachPieceImage({ pieceId, mediaId: ownerMediaId }));
         return outcome;
       }
+      if (!plan.generateImages) return outcome;
       if (outcome.kind === "draft" && hasPrompt(outcome.imagePrompt)) {
         const { draftId, revision } = outcome.summary;
         const image = await addImage(deps, outcome.imagePrompt, (mediaId) =>

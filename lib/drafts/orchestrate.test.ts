@@ -70,6 +70,7 @@ function plan(input: {
   readonly now?: string;
   readonly allowLinksOnX?: boolean;
   readonly ownerMediaId?: string;
+  readonly generateImages?: boolean;
 }): DraftingPlan {
   return {
     ideaId: "idea-1",
@@ -82,6 +83,7 @@ function plan(input: {
     allowLinksOnX: input.allowLinksOnX ?? false,
     redraft: input.redraft ?? false,
     ownerMediaId: input.ownerMediaId ?? null,
+    generateImages: input.generateImages ?? true,
     targets: input.targets.map((name) => ({
       target: toTarget(name),
       exemplars: [],
@@ -361,6 +363,21 @@ describe("runDrafting", () => {
     const result = await runDrafting(deps, plan({ targets: ["x"] }));
     expect(result).toMatchObject({ ok: true, drafts: [{ imageUrl: "https://blob.example/media-1.png", imageError: null }] });
     expect(deps.attached).toEqual([{ id: "draft-x", mediaId: "media-1" }]);
+  });
+
+  it("makes no image when the plan doesn't generate them, and keeps the prompts", async () => {
+    const deps = fakeDeps({ replies: { x: [post("x", ["a"], { imagePrompt: "a desk" })], carousel_outline: [carousel()] } });
+    const result = await runDrafting(deps, plan({ targets: ["x", "carousel_outline"], generateImages: false }));
+    expect(result).toMatchObject({
+      ok: true,
+      failed: [],
+      drafts: [{ platform: "x", imageUrl: null, imageError: null }],
+      pieces: [{ kind: "carousel_outline", imageUrl: null }],
+    });
+    expect(deps.prompts).toEqual([]);
+    expect(deps.attached).toEqual([]);
+    expect(deps.saved[0]).toMatchObject({ imagePrompt: "a desk" });
+    expect(deps.savedPieces[0]).toMatchObject({ body: expect.objectContaining({ coverImagePrompt: "cover" }) });
   });
 
   it("saves the draft even when its image fails", async () => {
