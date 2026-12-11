@@ -36,6 +36,7 @@ import { BrandAccessError } from "@/lib/brand-access";
 import { betterAuthEveAuth } from "@/lib/eve-auth";
 
 const request = new Request("https://harpy.test/api/eve");
+const continueAnswer = { optionId: "continue", requestId: "wrun_A:3:limit:usage:0" };
 
 beforeEach(() => {
   getSession.mockReset().mockResolvedValue({ user: { email: "a@x.com", id: "u1", name: "A" } });
@@ -195,6 +196,87 @@ describe("betterAuthEveAuth", () => {
 
     expect(claimMessageOnce).not.toHaveBeenCalled();
     expect(spendDailyCap).toHaveBeenCalledTimes(2);
+  });
+
+  it("approving the session-limit prompt spends a cloud turn and no hourly send", async () => {
+    await betterAuthEveAuth?.(post("/eve/v1/session/s1", { inputResponses: [continueAnswer] }));
+
+    expect(enforceRateLimit).not.toHaveBeenCalled();
+    expect(spendDailyCap).toHaveBeenCalledTimes(1);
+    expect(spendDailyCap).toHaveBeenCalledWith({ brandId: "b1", email: "a@x.com", kind: "cloudTurns", userId: "u1" });
+  });
+
+  it("a Continue past the cap is refused with daily_cap", async () => {
+    spendDailyCap.mockResolvedValue({ ok: false, message: "x", retryAfter: 100 });
+
+    const error = await rejection(post("/eve/v1/session/s1", { inputResponses: [continueAnswer] }));
+
+    expect(error).toBeInstanceOf(ForbiddenError);
+    expect(error.response.status).toBe(403);
+    expect(await error.response.json()).toEqual({ code: "daily_cap", error: CAP_COPY.cloudTurns, ok: false });
+  });
+
+  it("passes the owner's email with a Continue, so the owner stays exempt", async () => {
+    getSession.mockResolvedValue({ user: { email: "owner@x.com", id: "u9", name: "O" } });
+
+    await betterAuthEveAuth?.(post("/eve/v1/session/s1", { inputResponses: [continueAnswer] }));
+
+    expect(spendDailyCap).toHaveBeenCalledWith(expect.objectContaining({ email: "owner@x.com", kind: "cloudTurns" }));
+  });
+
+  it("Stop on the session-limit prompt spends nothing", async () => {
+    await betterAuthEveAuth?.(post("/eve/v1/session/s1", { inputResponses: [{ ...continueAnswer, optionId: "stop" }] }));
+
+    expect(spendDailyCap).not.toHaveBeenCalled();
+  });
+
+  it("refuses manual compaction for a non-owner", async () => {
+    vi.stubEnv("HARPY_OWNER_EMAIL", "owner@x.com");
+
+    const error = await rejection(post("/eve/v1/session/s1/compact", {}));
+
+    expect(error).toBeInstanceOf(ForbiddenError);
+    expect(error.response.status).toBe(403);
+    expect(await error.response.json()).toEqual({ code: "forbidden", error: "That isn't available.", ok: false });
+    expect(spendDailyCap).not.toHaveBeenCalled();
+  });
+
+  it("lets the owner compact, spending nothing", async () => {
+    vi.stubEnv("HARPY_OWNER_EMAIL", "owner@x.com");
+    getSession.mockResolvedValue({ user: { email: "owner@x.com", id: "u9", name: "O" } });
+
+    const result = await betterAuthEveAuth?.(post("/eve/v1/session/s1/compact", {}));
+
+    expect(result?.attributes).toMatchObject({ brandId: "b1" });
+    expect(enforceRateLimit).not.toHaveBeenCalled();
+    expect(spendDailyCap).not.toHaveBeenCalled();
+  });
+
+  it("counts a POST to a session path it doesn't know", async () => {
+    await betterAuthEveAuth?.(post("/eve/v1/session/s1/rewind", {}));
+
+    expect(enforceRateLimit).toHaveBeenCalledTimes(1);
+    expect(spendDailyCap).toHaveBeenCalledTimes(1);
+  });
+
+  it("still spends when the message claim fails, and skips the dedupe", async () => {
+    claimMessageOnce.mockRejectedValue(new Error("redis down"));
+
+    await betterAuthEveAuth?.(post("/eve/v1/session/s1", { message: "hi" }));
+    await betterAuthEveAuth?.(post("/eve/v1/session/s1", { message: "hi" }));
+
+    expect(enforceRateLimit).toHaveBeenCalledTimes(2);
+    expect(spendDailyCap).toHaveBeenCalledTimes(2);
+  });
+
+  it("doesn't release a claim it never took", async () => {
+    claimMessageOnce.mockRejectedValue(new Error("redis down"));
+    spendDailyCap.mockResolvedValue({ ok: false, message: "x", retryAfter: 100 });
+
+    const error = await rejection(post("/eve/v1/session/s1", { message: "hi" }));
+
+    expect(error).toBeInstanceOf(ForbiddenError);
+    expect(releaseMessageClaim).not.toHaveBeenCalled();
   });
 
   it("a thrown spend releases the claim", async () => {

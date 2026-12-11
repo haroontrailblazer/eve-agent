@@ -16,8 +16,42 @@ describe("classifyEveRequest", () => {
     expect(await classifyEveRequest(new Request(`${base}/eve/v1/session/s1/stream`))).toBe("other");
   });
 
-  it.each(["cancel", "compact", "clear", "reset"])("treats POST %s as other", async (control) => {
+  it.each(["cancel", "clear", "reset", "stubs", "reset/"])("treats POST %s as other", async (control) => {
     expect(await classifyEveRequest(post(`/eve/v1/session/s1/${control}`, {}))).toBe("other");
+  });
+
+  it("treats POST compact as compact", async () => {
+    expect(await classifyEveRequest(post("/eve/v1/session/s1/compact", {}))).toBe("compact");
+    expect(await classifyEveRequest(post("/_eve_internal/eve/v1/session/s1/compact/", {}))).toBe("compact");
+  });
+
+  it("counts a POST to any other path under the session as a message", async () => {
+    expect(await classifyEveRequest(post("/eve/v1/session/s1/rewind", {}))).toBe("message");
+    expect(await classifyEveRequest(post("/eve/v1/session/s1/cancel/now", {}))).toBe("message");
+    expect(await classifyEveRequest(post("/eve/v1/session/s1/rewind", { inputResponses: [] }))).toBe("message");
+  });
+
+  it("leaves POSTs outside the session routes alone", async () => {
+    expect(await classifyEveRequest(post("/eve/v1/callback/t1", { message: "hi" }))).toBe("other");
+    expect(await classifyEveRequest(post("/eve/v1/sessions", { message: "hi" }))).toBe("other");
+  });
+
+  it("treats approving the session-limit prompt as continue", async () => {
+    const body = { inputResponses: [{ optionId: "continue", requestId: "wrun_A:3:limit:usage:0" }] };
+
+    expect(await classifyEveRequest(post("/eve/v1/session/wrun_A", body))).toBe("continue");
+    expect(await classifyEveRequest(post("/eve/v1/session/wrun_A/", body))).toBe("continue");
+  });
+
+  it("treats Stop on the session-limit prompt, or continue on another request, as other", async () => {
+    expect(
+      await classifyEveRequest(
+        post("/eve/v1/session/wrun_A", { inputResponses: [{ optionId: "stop", requestId: "wrun_A:3:limit:usage:0" }] }),
+      ),
+    ).toBe("other");
+    expect(
+      await classifyEveRequest(post("/eve/v1/session/wrun_A", { inputResponses: [{ optionId: "continue", requestId: "call_1" }] })),
+    ).toBe("other");
   });
 
   it("treats a session create with a message as a message", async () => {
