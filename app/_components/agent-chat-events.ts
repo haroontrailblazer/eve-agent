@@ -7,6 +7,8 @@ export type ChatBootstrapSyncDetail = {
   readonly access: ViewerAccess;
   readonly chats: readonly ChatListItem[];
   readonly nextCursor: string | null;
+  // Requests waiting on the owner, or null when the viewer is not the owner.
+  readonly ownerWaitingCount: number | null;
   readonly setupStatus: SetupStatus;
   // SLACK_CONNECTOR is set, so the Slack channel is wired up.
   readonly slackConfigured: boolean;

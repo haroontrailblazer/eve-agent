@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  ACCESS_COPY,
+  decisionToast,
   SIGN_IN_DESCRIPTION,
   SIGN_IN_TITLE,
   SWITCH_ACCOUNT_LABEL,
@@ -41,5 +43,24 @@ describe("access copy", () => {
     ];
 
     for (const text of all) expect(text).not.toMatch(/[–—‘’“”]/);
+  });
+});
+
+describe("access page copy", () => {
+  it("has the page description and empty lines", () => {
+    expect(ACCESS_COPY.pageDescription).toBe(
+      "Everyone who signed in to ask for access. Each person you approve gets their own private brand.",
+    );
+    expect(ACCESS_COPY.empty).toEqual({
+      approved: "No one else has access yet.",
+      rejected: "No rejected requests.",
+      waiting: "No one is waiting.",
+    });
+  });
+
+  it("words each decision toast", () => {
+    expect(decisionToast("approve", "Ada")).toBe("Ada can use harpy now.");
+    expect(decisionToast("reject", "Ada")).toBe("Ada's request was rejected.");
+    expect(decisionToast("remove", "Ada")).toBe("Ada no longer has access.");
   });
 });

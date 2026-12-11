@@ -11,6 +11,7 @@ import {
   NewspaperIcon,
   RadioTowerIcon,
   SettingsIcon,
+  UserCheckIcon,
   type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
@@ -30,12 +31,13 @@ import {
   SidebarGroupContent,
   SidebarHeader,
   SidebarMenu,
+  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
   useSidebar,
 } from "@/components/ui/sidebar";
 import type { ChatListItem, SetupStatus, Viewer } from "@/lib/chat/types";
-import { APP_NAV, isChatPath, isNavItemActive } from "@/lib/nav";
+import { isChatPath, isNavItemActive, navItemsFor } from "@/lib/nav";
 
 const NAV_ICONS: Readonly<Record<string, LucideIcon>> = {
   "/": LayoutDashboardIcon,
@@ -45,6 +47,7 @@ const NAV_ICONS: Readonly<Record<string, LucideIcon>> = {
   "/brand-voice": MessageSquareQuoteIcon,
   "/channels": RadioTowerIcon,
   "/chat": MessagesSquareIcon,
+  "/access": UserCheckIcon,
   "/settings": SettingsIcon,
 };
 
@@ -58,6 +61,7 @@ export function AppSidebar({
   onLoadMoreChats,
   onSelectChat,
   onSignIn,
+  ownerWaitingCount,
   setupStatus,
   slackConfigured,
   whatsappConfigured,
@@ -74,6 +78,8 @@ export function AppSidebar({
   // Called with the chat a row opens, or null for a new chat.
   readonly onSelectChat: (chatId: string | null) => void;
   readonly onSignIn: () => void;
+  // Requests waiting on the owner, or null when the viewer is not the owner.
+  readonly ownerWaitingCount: number | null;
   readonly setupStatus: SetupStatus;
   readonly slackConfigured: boolean;
   readonly whatsappConfigured: boolean;
@@ -106,7 +112,7 @@ export function AppSidebar({
         {/* usePathname suspends while /chat/[id] prerenders (cacheComponents),
             so the static shell shows the nav with nothing highlighted until
             the real route streams in. */}
-        <Suspense fallback={<AppNavGroup onNavigate={closeMobile} pathname={null} />}>
+        <Suspense fallback={<AppNavGroup onNavigate={closeMobile} ownerWaitingCount={ownerWaitingCount} pathname={null} />}>
           <CurrentRouteNav
             activeChatId={activeChatId}
             chats={chats}
@@ -117,6 +123,7 @@ export function AppSidebar({
             onLoadMoreChats={onLoadMoreChats}
             onNavigate={closeMobile}
             onSelectChat={onSelectChat}
+            ownerWaitingCount={ownerWaitingCount}
           />
         </Suspense>
       </SidebarContent>
@@ -151,6 +158,7 @@ export function AppSidebar({
 function CurrentRouteNav({
   onNavigate,
   onSelectChat,
+  ownerWaitingCount,
   ...history
 }: {
   readonly activeChatId: string | null;
@@ -162,12 +170,13 @@ function CurrentRouteNav({
   readonly onLoadMoreChats: () => Promise<boolean>;
   readonly onNavigate: () => void;
   readonly onSelectChat: (chatId: string | null) => void;
+  readonly ownerWaitingCount: number | null;
 }) {
   const pathname = usePathname();
 
   return (
     <>
-      <AppNavGroup onNavigate={onNavigate} pathname={pathname} />
+      <AppNavGroup onNavigate={onNavigate} ownerWaitingCount={ownerWaitingCount} pathname={pathname} />
       {isChatPath(pathname) ? (
         <ChatHistoryGroup
           {...history}
@@ -189,16 +198,18 @@ function CurrentRouteNav({
 // highlighted.
 function AppNavGroup({
   onNavigate,
+  ownerWaitingCount,
   pathname,
 }: {
   readonly onNavigate: () => void;
+  readonly ownerWaitingCount: number | null;
   readonly pathname: string | null;
 }) {
   return (
     <SidebarGroup>
       <SidebarGroupContent>
         <SidebarMenu>
-          {APP_NAV.map((item) => {
+          {navItemsFor(ownerWaitingCount !== null).map((item) => {
             const Icon = NAV_ICONS[item.href] ?? CircleIcon;
             const active = pathname !== null && isNavItemActive(item.href, pathname);
 
@@ -214,6 +225,9 @@ function AppNavGroup({
                     <span>{item.label}</span>
                   </Link>
                 </SidebarMenuButton>
+                {item.href === "/access" && ownerWaitingCount ? (
+                  <SidebarMenuBadge>{ownerWaitingCount}</SidebarMenuBadge>
+                ) : null}
               </SidebarMenuItem>
             );
           })}

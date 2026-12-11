@@ -32,7 +32,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import type { ViewerAccess } from "@/lib/access/types";
 import { waitingScreenState } from "@/lib/access/view";
 import type { ChatListItem, SetupStatus, Viewer } from "@/lib/chat/types";
-import { APP_NAV, isNavItemActive } from "@/lib/nav";
+import { isNavItemActive, navItemsFor } from "@/lib/nav";
 import { parseSidebarOpen, readSidebarCookie, writeSidebarHint } from "@/lib/sidebar-hint";
 
 // The app frame: the sidebar, a header row with the sidebar trigger, the page
@@ -57,6 +57,7 @@ export function AppShell({
   const [draftBeforeSignIn, setDraftBeforeSignIn] = useState("");
   const [signInCallbackPath, setSignInCallbackPath] = useState("/");
   const [access, setAccess] = useState<ViewerAccess | null>(null);
+  const [ownerWaitingCount, setOwnerWaitingCount] = useState<number | null>(null);
   const [viewerState, setViewerState] = useState<Viewer | null>(null);
   const [setupStatusState, setSetupStatusState] = useState(setupStatus);
   const [slackConfigured, setSlackConfigured] = useState(false);
@@ -194,12 +195,14 @@ export function AppShell({
       access: incomingAccess,
       chats,
       nextCursor: incomingNextCursor,
+      ownerWaitingCount: incomingOwnerWaitingCount,
       setupStatus: incomingSetupStatus,
       slackConfigured: incomingSlackConfigured,
       viewer: incomingViewer,
       whatsappConfigured: incomingWhatsappConfigured,
     }: ChatBootstrapSyncDetail) => {
       setAccess(incomingAccess);
+      setOwnerWaitingCount(incomingOwnerWaitingCount);
       setSetupStatusState(incomingSetupStatus);
       setViewerState(incomingViewer);
       setSlackConfigured(incomingSlackConfigured);
@@ -301,6 +304,7 @@ export function AppShell({
           onLoadMoreChats={loadMoreChats}
           onSelectChat={selectChat}
           onSignIn={() => requestSignIn()}
+          ownerWaitingCount={ownerWaitingCount}
           setupStatus={setupStatusState}
           slackConfigured={slackConfigured}
           viewer={viewerState}
@@ -352,7 +356,7 @@ function AppHeader({ actions }: { readonly actions: ReactNode }) {
 
 function HeaderTitle() {
   const pathname = usePathname();
-  const title = APP_NAV.find((item) => isNavItemActive(item.href, pathname))?.label;
+  const title = navItemsFor(true).find((item) => isNavItemActive(item.href, pathname))?.label;
 
   if (!title) {
     return null;

@@ -12,6 +12,7 @@ export function AgentChatBootstrapSync({
   access,
   chats,
   nextCursor,
+  ownerWaitingCount,
   setupStatus,
   slackConfigured,
   viewer,
@@ -20,6 +21,7 @@ export function AgentChatBootstrapSync({
   readonly access: ViewerAccess;
   readonly chats: readonly ChatListItem[];
   readonly nextCursor: string | null;
+  readonly ownerWaitingCount: number | null;
   readonly setupStatus: SetupStatus;
   readonly slackConfigured: boolean;
   readonly viewer: Viewer | null;
@@ -30,6 +32,7 @@ export function AgentChatBootstrapSync({
       access,
       chats,
       nextCursor,
+      ownerWaitingCount,
       setupStatus,
       slackConfigured,
       viewer,
@@ -45,7 +48,7 @@ export function AgentChatBootstrapSync({
         detail,
       }),
     );
-  }, [access, chats, nextCursor, setupStatus, slackConfigured, viewer, whatsappConfigured]);
+  }, [access, chats, nextCursor, ownerWaitingCount, setupStatus, slackConfigured, viewer, whatsappConfigured]);
 
   return null;
 }
