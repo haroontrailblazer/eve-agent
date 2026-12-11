@@ -217,7 +217,10 @@ export const notifyReconnectJob: JobHandler<"notify_reconnect"> = async (job, no
 
   const label = PLATFORMS[account.platform].label;
   const expiry = account.accessExpiresAt;
-  const by = expiry && expiry.getTime() > now.getTime() ? formatDay(expiry, target.timezone) : "today";
+  // Only an expiring sign-in still works until its expiry; a revoked or
+  // expired one needs the owner today.
+  const by =
+    reason === "expiring" && expiry && expiry.getTime() > now.getTime() ? formatDay(expiry, target.timezone) : "today";
 
   const { notification } = await insertNotification({
     brandId: job.brandId,

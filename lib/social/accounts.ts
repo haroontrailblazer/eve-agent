@@ -172,16 +172,17 @@ export async function disconnectSocialAccount(
   brandId: string,
   platform: SocialPlatform,
 ): Promise<{ accessToken: string } | null> {
-  // The subselect captures the old value: in an UPDATE, RETURNING sees the new row.
+  // The CTE captures the old value: in an UPDATE, RETURNING sees the new row.
+  // It isn't named "old": PostgreSQL 18 reserves that name in RETURNING.
   const result = await db.execute(sql`
-with old as (
+with prev as (
   select "id", "access_token_enc" from "social_account"
   where "brand_id" = ${brandId} and "platform" = ${platform} and "status" <> 'revoked'
 )
 update "social_account" s set "status" = 'revoked', "access_token_enc" = '', "refresh_token_enc" = null, "updated_at" = now()
-from old
-where s."id" = old."id"
-returning old."access_token_enc" as "access_token_enc"`);
+from prev
+where s."id" = prev."id"
+returning prev."access_token_enc" as "access_token_enc"`);
   const row = result.rows[0];
   if (!row) return null;
   const enc = String(row.access_token_enc ?? "");

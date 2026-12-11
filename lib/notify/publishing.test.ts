@@ -293,6 +293,18 @@ describe("notifyReconnectJob", () => {
     );
   });
 
+  it.each(["revoked", "expired"])("says today for a %s sign-in even when the stored expiry is still ahead", async (reason) => {
+    mocks.getSocialAccountById.mockResolvedValue(account(new Date("2026-12-14T06:00:00.000Z")));
+    await notifyReconnectJob(job("notify_reconnect", { accountId: "a1", reason }), NOW);
+
+    expect(mocks.sendWhatsApp.mock.calls[0]![0].text.body).toMatch(
+      /^harpy needs you to sign in to LinkedIn again by today\. Open Channels: .+\/channels$/,
+    );
+    expect(mocks.insertNotification.mock.calls[0]![0].dedupeKey).toBe(
+      `reconnect:a1:${reason}:2026-12-14T06:00:00.000Z`,
+    );
+  });
+
   it("ignores an account that belongs to another brand", async () => {
     mocks.getSocialAccountById.mockResolvedValue({ ...account(null), brandId: "other" });
     expect(await notifyReconnectJob(job("notify_reconnect", { accountId: "a1", reason: "expired" }), NOW)).toEqual({ kind: "done" });

@@ -131,6 +131,10 @@ describe("disconnectSocialAccount", () => {
     expect(query.sql).toContain(`"status" = 'revoked'`);
     expect(query.sql).toContain(`"access_token_enc" = ''`);
     expect(query.sql).toContain(`"refresh_token_enc" = null`);
+    // PostgreSQL 18 reserves "old" in RETURNING, so the CTE has another name.
+    expect(query.sql).toContain("with prev as (");
+    expect(query.sql).toContain(`returning prev."access_token_enc"`);
+    expect(query.sql).not.toMatch(/\bold\b/);
     mocks.execute.mockResolvedValueOnce({ rows: [] });
     expect(await disconnectSocialAccount("b1", "x")).toBeNull();
   });
