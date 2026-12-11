@@ -20,3 +20,10 @@ export function switchAccountHint(email: string): string {
 
 export const SIGN_IN_TITLE = "Sign in to harpy";
 export const SIGN_IN_DESCRIPTION = "New here? Signing in asks harpy's owner for access.";
+
+export const ACCESS_COPY = {
+  failed: "Couldn't update access. Try again.",
+  notOwner: "Only harpy's owner can manage access.",
+  self: "You can't change your own access.",
+  stale: "That request changed. Refresh and try again.",
+} as const;
