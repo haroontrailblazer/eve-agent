@@ -174,3 +174,51 @@ returning "id"`);
   for (const row of result.rows) await cancelPublish(String(row.id));
   return result.rows.length;
 }
+
+// A heartbeat step. A run that died mid-publish leaves its draft publishing:
+// after STUCK_PUBLISHING_MS it goes back to scheduled with its job re-enqueued,
+// and its post_publication row routes the next run through the provider check.
+// Then any past-due scheduled draft with no pending or running publish job
+// (a Retry tapped while the old job was still running) is scheduled again.
+export async function recoverStuckPublishing(now: Date): Promise<void> {
+  const cutoff = new Date(now.getTime() - STUCK_PUBLISHING_MS);
+  const stuck = await db.execute(sql`
+update "draft" set "status" = 'scheduled', "updated_at" = now()
+where "status" = 'publishing' and "updated_at" < ${cutoff.toISOString()}::timestamptz
+returning "id", "brand_id", "revision"`);
+  for (const row of stuck.rows) {
+    const draftId = String(row.id);
+    try {
+      await enqueueJob({
+        brandId: String(row.brand_id),
+        kind: "publish_post",
+        payload: { draftId, revision: Number(row.revision) },
+        runAt: now,
+        dedupeKey: publishKey(draftId),
+      });
+    } catch {
+      console.error(`stuck publish re-enqueue failed draft=${draftId}`);
+    }
+  }
+
+  const orphaned = await db.execute(sql`
+select d."id", d."brand_id", d."revision" from "draft" d
+where d."status" = 'scheduled' and d."scheduled_at" <= ${now.toISOString()}::timestamptz
+  and not exists (
+    select 1 from "scheduled_job" j
+    where j."dedupe_key" = 'publish:' || d."id" and j."status" in ('pending', 'running'))
+order by d."scheduled_at"
+limit ${WAITING_BATCH}`);
+  for (const row of orphaned.rows) {
+    try {
+      await schedulePublish({
+        brandId: String(row.brand_id),
+        draftId: String(row.id),
+        revision: Number(row.revision),
+        now,
+      });
+    } catch {
+      console.error(`orphaned publish reschedule failed draft=${String(row.id)}`);
+    }
+  }
+}

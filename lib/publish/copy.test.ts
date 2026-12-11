@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { scheduleMessage } from "@/lib/publish/copy";
+import { PUBLISH_FAILURE, scheduleMessage } from "@/lib/publish/copy";
 import { formatLocalTime } from "@/lib/studio/view-model";
 
 describe("scheduleMessage", () => {
@@ -25,5 +25,20 @@ describe("scheduleMessage", () => {
 
   it("says the draft changed", () => {
     expect(scheduleMessage({ kind: "not_schedulable" }, "X", "UTC")).toBe("That draft changed. Showing the latest.");
+  });
+});
+
+describe("PUBLISH_FAILURE", () => {
+  it("words each failure reason exactly", () => {
+    expect(PUBLISH_FAILURE.notConnected("X")).toBe("X isn't connected. Connect it on the Channels page, then tap Retry.");
+    expect(PUBLISH_FAILURE.reconnect("LinkedIn")).toBe(
+      "harpy lost access to LinkedIn. Sign in again on the Channels page, then tap Retry.",
+    );
+    expect(PUBLISH_FAILURE.dailyLimit).toBe("harpy posts at most 25 times a day. Tap Retry tomorrow.");
+    expect(PUBLISH_FAILURE.image("it's larger than 5 MB")).toBe("The image can't be posted: it's larger than 5 MB.");
+    expect(PUBLISH_FAILURE.unknownOutcome("Threads")).toBe(
+      "Threads didn't confirm the post. Check your profile before you tap Retry.",
+    );
+    expect(PUBLISH_FAILURE.generic("X", "Duplicate content.")).toBe("X said: Duplicate content.");
   });
 });

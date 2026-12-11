@@ -1,3 +1,4 @@
+import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DraftRecord } from "@/lib/drafts/records";
 
@@ -27,6 +28,7 @@ vi.mock("@/lib/review", async (importOriginal) => ({
 const {
   approveAndSchedule,
   cancelPublish,
+  recoverStuckPublishing,
   rescheduleDraft,
   retryDraft,
   schedulePublish,
@@ -35,6 +37,10 @@ const {
 } = await import("@/lib/publish/schedule");
 
 const NOW = new Date("2026-12-11T10:00:00.000Z");
+
+function render(query: unknown) {
+  return new PgDialect().sqlToQuery(query as Parameters<PgDialect["sqlToQuery"]>[0]);
+}
 
 function draft(overrides: Partial<DraftRecord> = {}): DraftRecord {
   return {
@@ -287,5 +293,66 @@ describe("unscheduleForPlatform and cancelPublish", () => {
   it("cancels the publish job by key", async () => {
     await cancelPublish("d9");
     expect(mocks.cancelJob).toHaveBeenCalledWith("publish:d9");
+  });
+});
+
+describe("recoverStuckPublishing", () => {
+  it("moves drafts stuck in publishing back to scheduled and re-enqueues their jobs at now", async () => {
+    mocks.execute
+      .mockResolvedValueOnce({
+        rows: [
+          { id: "d1", brand_id: "b1", revision: 2 },
+          { id: "d2", brand_id: "b2", revision: "5" },
+        ],
+      })
+      .mockResolvedValueOnce({ rows: [] });
+    mocks.enqueueJob.mockRejectedValueOnce(new Error("db blip"));
+
+    await recoverStuckPublishing(NOW);
+
+    const stuck = render(mocks.execute.mock.calls[0]?.[0]);
+    expect(stuck.sql).toContain(`set "status" = 'scheduled'`);
+    expect(stuck.sql).toContain(`where "status" = 'publishing' and "updated_at" < $1::timestamptz`);
+    expect(stuck.params).toEqual([new Date(NOW.getTime() - 600_000).toISOString()]);
+    expect(mocks.enqueueJob).toHaveBeenCalledTimes(2);
+    expect(mocks.enqueueJob).toHaveBeenLastCalledWith({
+      brandId: "b2",
+      kind: "publish_post",
+      payload: { draftId: "d2", revision: 5 },
+      runAt: NOW,
+      dedupeKey: "publish:d2",
+    });
+  });
+
+  it("schedules past-due scheduled drafts whose job isn't pending or running, one failure not stopping the rest (R6)", async () => {
+    mocks.execute
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({
+        rows: [
+          { id: "d1", brand_id: "b1", revision: 2 },
+          { id: "d2", brand_id: "b1", revision: 2 },
+        ],
+      });
+    mocks.getDraft.mockImplementation(async (_brand: string, id: string) => {
+      if (id === "d1") throw new Error("db blip");
+      return draft({ id, status: "scheduled" });
+    });
+
+    await recoverStuckPublishing(NOW);
+
+    const orphaned = render(mocks.execute.mock.calls[1]?.[0]);
+    expect(orphaned.sql).toContain(`d."status" = 'scheduled'`);
+    expect(orphaned.sql).toContain(`d."scheduled_at" <= $1::timestamptz`);
+    expect(orphaned.sql).toContain(`j."dedupe_key" = 'publish:' || d."id"`);
+    expect(orphaned.sql).toContain(`j."status" in ('pending', 'running')`);
+    expect(orphaned.params[0]).toBe(NOW.toISOString());
+    expect(mocks.getDraft).toHaveBeenCalledWith("b1", "d2");
+    expect(mocks.enqueueJob).toHaveBeenCalledTimes(1);
+    expect(mocks.enqueueJob).toHaveBeenCalledWith(expect.objectContaining({ dedupeKey: "publish:d2", runAt: NOW }));
+  });
+
+  it("runs as a heartbeat step", async () => {
+    const { HEARTBEAT_STEPS } = await import("@/lib/jobs/heartbeat");
+    expect(HEARTBEAT_STEPS).toContain(recoverStuckPublishing);
   });
 });
