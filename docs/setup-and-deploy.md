@@ -496,7 +496,8 @@ Studio can draft and revise on the person's own computer with Ollama, set up fro
 
 - There are no new env vars and no migration. Nothing to run before or after merging.
 - Caps need Redis, which harpy already uses. Without it, caps allow everything.
-- Caps are per person per day and reset at midnight in the brand's time zone (UTC if the zone is invalid): 20 cloud turns, 3 images and 10 voice notes. The owner (`HARPY_OWNER_EMAIL`) is never capped. A refusal is a 403 with the code `daily_cap`.
+- Caps are per person per day and reset at midnight in the brand's time zone (UTC if the zone is invalid): 20 cloud turns, 3 images and 10 voice notes. The owner (`HARPY_OWNER_EMAIL`) is never capped. On the web and in Studio, a refusal is a 403 with the code `daily_cap`. WhatsApp and Slack answer with the cap message instead.
+- Approving harpy's usage-limit prompt (Continue) counts as one cloud turn on every channel, since it lets the same turn keep spending. Manual compaction is refused for everyone but the owner.
 - Cap messages:
   - Cloud turns: `You've used today's 20 harpy messages. Studio can keep drafting with the local writer on your computer. More messages tomorrow.`
   - Images: `You've used today's 3 images. More tomorrow.`
@@ -511,9 +512,9 @@ Tick an item only when you observe it.
 
 1. Set up the local writer on a Windows laptop from Settings. The card reaches "Ready: Gemma 4 E4B." and Write a test post returns a post.
 2. In Studio, with the local writer chosen, draft an X thread and a LinkedIn post. Each target shows its own progress and ends saved.
-3. Start a local draft, go to Settings before it finishes, come back: the card shows Retry, not a spinner.
+3. Start a local draft, go to Settings before it finishes, come back: the idea card in Studio shows "Drafting stopped when you left Studio." and Retry, not a spinner.
 4. As a non-owner, send 20 messages. The 21st is refused with the cloud turns message, and Studio still drafts locally.
-5. As the owner, send past 20 messages. You are never refused.
+5. As the owner, send 21 to 25 messages within an hour, or spread more over more than an hour. The daily cap never refuses you. The hourly limit of 25 messages applies to everyone, the owner included.
 6. As a non-owner, generate images. The 4th is refused with "You've used today's 3 images. More tomorrow."
 
 ## Troubleshooting

@@ -63,7 +63,7 @@ The last switch on the card, "Use the local writer for Studio drafts", saves you
 - **Progress per target.** An idea can have several targets, such as an X post and a LinkedIn post. The local writer writes them one at a time, and each target shows its own line: waiting, writing, checking, fixing, then saved.
 - **Retry.** If a target fails, its line says so and the idea shows Retry. Retry uses the writer the switch shows. Targets that already saved stay saved. If Ollama stops answering, the failure reads: `Your local writer stopped responding. Check that Ollama is running, then try again.` Each call to Ollama has 3 minutes before it counts as stopped.
 - **Revisions.** Asking for a change to a draft also runs on the local writer when it is chosen. If the draft changed while the local writer was working, the result is refused instead of overwriting it.
-- **One job at a time per tab.** A tab runs its local jobs one after another, so Ollama answers one call at a time. Leaving Studio stops the runs in that tab.
+- **One job at a time per tab.** A tab runs its local jobs one after another, so Ollama answers one call at a time. Leaving Studio stops the runs in that tab. When you come back, the idea card says "Drafting stopped when you left Studio." and offers Retry, which writes only the targets that didn't save.
 - **Links.** The local writer writes from your idea's text. It can't open links, so a draft from a link needs the cloud writer. Studio says so under the idea box when you paste a link with the local writer chosen.
 
 ## Troubleshooting
