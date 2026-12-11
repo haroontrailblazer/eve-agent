@@ -153,7 +153,8 @@ export function CalendarView() {
         <Card className="gap-1 p-4">
           <h2 className="text-heading text-foreground">Waiting for an account</h2>
           <p className="text-small text-muted-foreground">
-            These are approved. Connect the account on the Channels page and harpy schedules them.
+            These are approved. Connect the account on the Channels page and harpy schedules them. Ones approved
+            over a week ago, or over a day past their time, wait for you to Reschedule or Skip them.
           </p>
           <div className="flex flex-col">
             {week.waiting.map((item) => (

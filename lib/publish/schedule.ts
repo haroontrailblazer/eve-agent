@@ -17,6 +17,11 @@ import { getSocialAccount } from "@/lib/social/accounts";
 export const STUCK_PUBLISHING_MS = 600_000;
 const NOW_WINDOW_MS = 60_000;
 const WAITING_BATCH = 200;
+const DAY_MS = 86_400_000;
+// Older approvals (the stage 2 and 3 backlog among them) are never posted on
+// their own when an account connects: they wait for a Reschedule or Skip.
+export const WAITING_MAX_APPROVAL_AGE_MS = 7 * DAY_MS;
+export const WAITING_MAX_LATENESS_MS = DAY_MS;
 
 export type ScheduleOutcome =
   | { readonly kind: "scheduled"; readonly at: string; readonly now: boolean }
@@ -139,6 +144,10 @@ export async function cancelPublish(draftId: string): Promise<void> {
   await cancelJob(publishKey(draftId));
 }
 
+// Schedules approved drafts whose account is now active (after a connect, and
+// on every heartbeat). A draft approved more than 7 days ago, or more than a
+// day past its time (scheduled_at, else approved_at), is left approved: it
+// shows under "Waiting for an account" until the owner reschedules or skips it.
 export async function scheduleWaitingDrafts(input: {
   brandId?: string;
   platform?: SocialPlatform;
@@ -146,11 +155,15 @@ export async function scheduleWaitingDrafts(input: {
 }): Promise<number> {
   const brandFilter = input.brandId ? sql` and d."brand_id" = ${input.brandId}` : sql``;
   const platformFilter = input.platform ? sql` and d."platform" = ${input.platform}` : sql``;
+  const approvedAfter = new Date(input.now.getTime() - WAITING_MAX_APPROVAL_AGE_MS).toISOString();
+  const dueAfter = new Date(input.now.getTime() - WAITING_MAX_LATENESS_MS).toISOString();
   const result = await db.execute(sql`
 select d."id", d."brand_id", d."revision" from "draft" d
 join "social_account" a on a."brand_id" = d."brand_id" and a."platform" = d."platform" and a."status" = 'active'
 where d."status" = 'approved'${brandFilter}${platformFilter}
-order by d."approved_at" nulls last
+  and d."approved_at" >= ${approvedAfter}::timestamptz
+  and coalesce(d."scheduled_at", d."approved_at") >= ${dueAfter}::timestamptz
+order by d."approved_at"
 limit ${WAITING_BATCH}`);
 
   let scheduled = 0;

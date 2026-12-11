@@ -18,7 +18,8 @@ order by coalesce("published_at", "scheduled_at")`);
   return result.rows.map((row) => toDraftRecord(rawDraftRow(row)));
 }
 
-// Approved drafts have no time yet: they wait for an account to be connected.
+// Approved drafts are not scheduled yet: they wait for an account to be
+// connected, or (approved long ago) for the owner to reschedule or skip them.
 export async function listWaitingDrafts(brandId: string): Promise<DraftRecord[]> {
   const result = await db.execute(sql`
 select * from "draft"

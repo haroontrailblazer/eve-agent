@@ -282,6 +282,69 @@ describe("scheduleWaitingDrafts", () => {
     mocks.getSocialAccount.mockResolvedValue(null);
     expect(await scheduleWaitingDrafts({ now: NOW })).toBe(0);
   });
+
+  // C1: connecting an account must not post the stage 2 and 3 backlog. The
+  // select leaves out drafts approved over 7 days ago or over a day past their
+  // time; they stay approved for an explicit Reschedule or Skip.
+  const ago = (ms: number) => new Date(NOW.getTime() - ms).toISOString();
+  const HOUR = 3_600_000;
+  const DAY = 24 * HOUR;
+
+  // A fake select that applies the query's own cutoffs, read from its params.
+  function installWaiting(drafts: DraftRecord[]) {
+    mocks.getDraft.mockImplementation(async (_brand: string, id: string) => drafts.find((d) => d.id === id) ?? null);
+    mocks.execute.mockImplementation(async (query: unknown) => {
+      const q = render(query);
+      if (!q.sql.trimStart().startsWith("select")) return { rows: [rawRow()] };
+      const cutoff = (pattern: RegExp) => {
+        const index = pattern.exec(q.sql)?.[1];
+        if (!index) throw new Error(`missing guard ${pattern}`);
+        return Date.parse(String(q.params[Number(index) - 1]));
+      };
+      const approvedAfter = cutoff(/d\."approved_at" >= \$(\d+)::timestamptz/);
+      const timeAfter = cutoff(/coalesce\(d\."scheduled_at", d\."approved_at"\) >= \$(\d+)::timestamptz/);
+      const rows = drafts
+        .filter((d) => d.approvedAt !== null && Date.parse(d.approvedAt) >= approvedAfter)
+        .filter((d) => Date.parse(d.scheduledAt ?? d.approvedAt ?? "") >= timeAfter)
+        .map((d) => ({ id: d.id, brand_id: d.brandId, revision: d.revision }));
+      return { rows };
+    });
+  }
+
+  it("selects with a 7 day approval cutoff and a 24 hour lateness cutoff", async () => {
+    mocks.execute.mockResolvedValueOnce({ rows: [] });
+    await scheduleWaitingDrafts({ brandId: "b1", platform: "x", now: NOW });
+    const query = render(mocks.execute.mock.calls[0]?.[0]);
+    expect(query.sql).toContain(`d."status" = 'approved'`);
+    expect(query.sql).toMatch(/d\."approved_at" >= \$\d+::timestamptz/);
+    expect(query.sql).toMatch(/coalesce\(d\."scheduled_at", d\."approved_at"\) >= \$\d+::timestamptz/);
+    expect(query.params).toContain(ago(7 * DAY));
+    expect(query.params).toContain(ago(DAY));
+  });
+
+  it("does not schedule a draft approved 8 days ago", async () => {
+    installWaiting([draft({ id: "old", approvedAt: ago(8 * DAY), scheduledAt: null })]);
+    expect(await scheduleWaitingDrafts({ now: NOW })).toBe(0);
+    expect(mocks.getDraft).not.toHaveBeenCalled();
+    expect(mocks.enqueueJob).not.toHaveBeenCalled();
+  });
+
+  it("schedules now a draft approved an hour ago whose time passed 2 hours ago", async () => {
+    installWaiting([draft({ id: "d1", approvedAt: ago(HOUR), scheduledAt: ago(2 * HOUR) })]);
+    expect(await scheduleWaitingDrafts({ now: NOW })).toBe(1);
+    expect(mocks.enqueueJob).toHaveBeenCalledWith(expect.objectContaining({ runAt: NOW, dedupeKey: "publish:d1" }));
+  });
+
+  it("skips a draft whose time passed 2 days ago, and schedules the fresh one beside it", async () => {
+    installWaiting([
+      draft({ id: "late", approvedAt: ago(HOUR), scheduledAt: ago(2 * DAY) }),
+      draft({ id: "d1", approvedAt: ago(HOUR), scheduledAt: null }),
+    ]);
+    expect(await scheduleWaitingDrafts({ now: NOW })).toBe(1);
+    expect(mocks.getDraft).not.toHaveBeenCalledWith("b1", "late");
+    expect(mocks.enqueueJob).toHaveBeenCalledTimes(1);
+    expect(mocks.enqueueJob).toHaveBeenCalledWith(expect.objectContaining({ runAt: NOW, dedupeKey: "publish:d1" }));
+  });
 });
 
 describe("unscheduleForPlatform and cancelPublish", () => {

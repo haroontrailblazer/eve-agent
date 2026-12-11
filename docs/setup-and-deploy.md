@@ -369,7 +369,7 @@ Stage 2 adds Studio, drafting from Studio and from chat, the writer subagent, an
 
 ### Deploy notes
 
-- Migration `0010_studio_drafts` only adds tables (`idea`, `draft`, `draft_revision`, `content_piece`, `voice_guide`, `voice_example`, `voice_preference`). Nothing existing is altered, so the owner can run it before merging with `! pnpm db:migrate:production` (the `!` runs it from the Claude Code prompt; in a terminal, type `pnpm db:migrate:production`). Ask before any deploy or merge.
+- Migration `0010_studio_drafts` only adds tables (`idea`, `draft`, `draft_revision`, `content_piece`, `voice_guide`, `voice_example`, `voice_preference`). Nothing existing is altered, so the owner can run it before merging with `! pnpm db:migrate:production` (the `!` runs it from the Claude Code prompt; in a terminal, type `pnpm db:migrate:production`).
 - Draft images need a **public** Vercel Blob store connected to the project (`BLOB_READ_WRITE_TOKEN`). Without it drafts still save, without images.
 - Drafting adds no schedule, so it fits Vercel Hobby. The writer runs in its own sessions, which keeps each step well under 300 seconds. Limits are 20 drafting runs and 40 revisions an hour per brand, plus the existing 50 generated images a day.
 - The writer uses `anthropic/claude-opus-5.5` with reasoning `"high"`. The main agent is unchanged.
@@ -411,7 +411,7 @@ Stage 3 adds WhatsApp as a second way to talk to harpy: text, voice notes and ph
 ### Deploy notes
 
 - New env vars: `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_BUSINESS_ACCOUNT_ID`, `HARPY_WHATSAPP_ALLOWED_NUMBERS` and `HARPY_WHATSAPP_NUMBER`. See the table at the top of this guide and the runbook. WhatsApp turns on only when the first four of those are set.
-- Migration `0011_whatsapp` only adds two tables. Nothing existing is altered, so the owner can run it before merging with `! pnpm db:migrate:production` (the `!` runs it from the Claude Code prompt; in a terminal, type `pnpm db:migrate:production`). Ask before any deploy or merge.
+- Migration `0011_whatsapp` only adds two tables. Nothing existing is altered, so the owner can run it before merging with `! pnpm db:migrate:production` (the `!` runs it from the Claude Code prompt; in a terminal, type `pnpm db:migrate:production`).
 - `REDIS_URL` must be a `rediss://` TCP URL. The Upstash REST variables are not enough for the Chat SDK state.
 - The webhook is `https://eve-harpy.vercel.app/eve/v1/whatsapp`. Preview deployments can't receive it, and a tunnel is for a separate Meta test app only.
 - WhatsApp adds no schedule, so it fits Vercel Hobby. Webhook handlers only transcribe and send; drafting runs in the eve session.
@@ -436,12 +436,13 @@ Tick an item only when you observe it.
 
 ## Stage 4: Publishing
 
-Stage 4 adds publishing to X, Threads and LinkedIn. Approve still marks a draft approved. Scheduling a draft puts it on the Calendar, and a job queue posts it at the time. harpy tells you on WhatsApp when a post is live, when it fails (with a Retry button) and when a connection needs you. Follow the [social setup runbook](social-setup.md) for each app and for QStash.
+Stage 4 adds publishing to X, Threads and LinkedIn. Approving a draft now schedules it: it goes on the Calendar at its proposed time (or now, if that time has passed), and a job queue posts it at that time. A draft whose account isn't connected waits under "Waiting for an account" and is scheduled when you connect it. harpy tells you on WhatsApp when a post is live, when it fails (with a Retry button) and when a connection needs you. Follow the [social setup runbook](social-setup.md) for each app and for QStash.
 
 ### Deploy notes
 
 - New env vars: the X, Threads, LinkedIn and `QSTASH_*` variables in the table at the top of this guide. A platform without its pair shows "Not set up yet".
-- Migration `0012_publishing` only adds tables and one column. Nothing existing is altered, so the owner can run it before merging with `! pnpm db:migrate:production` (the `!` runs it from the Claude Code prompt; in a terminal, type `pnpm db:migrate:production`). Ask before any deploy or merge.
+- Migration `0012_publishing` only adds tables and one column. Nothing existing is altered, so the owner can run it before merging with `! pnpm db:migrate:production` (the `!` runs it from the Claude Code prompt; in a terminal, type `pnpm db:migrate:production`).
+- Drafts approved before stage 4 are not posted automatically unless they are recent. When you connect an account, harpy schedules an approved draft only if it was approved in the last 7 days and its time is less than a day past. The rest stay in the Calendar under "Waiting for an account" until you open each one and Reschedule or Skip it.
 - Order: run the migration, then merge and deploy, then set the env vars and redeploy, then run `pnpm jobs:setup` once. It creates the `harpy-heartbeat` QStash schedule (every 5 minutes, about 288 messages a day, inside the free 1,000).
 - Connecting an account needs Redis for the `social:oauth:<state>` key (10 minutes). Production already has Redis.
 - The tick at `/jobs/tick` runs for up to 240 seconds. In the Vercel project settings, under Functions, confirm the max duration is 300 seconds (the Fluid compute default on Hobby).

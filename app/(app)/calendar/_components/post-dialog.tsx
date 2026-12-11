@@ -16,7 +16,7 @@ import { PLATFORMS } from "@/lib/platforms";
 
 const ACTION_FAILED_MESSAGE = "Something went wrong. Try again.";
 
-// One scheduled, posted or failed post, with the actions its state allows.
+// One scheduled, posted, failed or waiting post, with the actions its state allows.
 export function PostDialog({
   item,
   onChanged,
@@ -55,7 +55,8 @@ function PostDetails({
   const label = PLATFORMS[item.platform].label;
   const canReschedule = item.status === "scheduled" || item.status === "failed" || item.status === "approved";
   const canRetry = item.status === "failed";
-  const canSkip = item.status === "scheduled" || item.status === "failed";
+  // An approved draft can wait here for good (approved long ago), so it can be skipped too.
+  const canSkip = item.status === "scheduled" || item.status === "failed" || item.status === "approved";
 
   async function run(action: () => Promise<{ ok: boolean; message?: string }>) {
     if (busy) return;
