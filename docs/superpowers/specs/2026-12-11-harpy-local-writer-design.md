@@ -37,12 +37,12 @@ Once access requests ship, anyone the owner approves can use harpy, and every dr
 
 ## The models
 
-Pick list, shown on the setup page. Verify each tag against the Ollama library at build time, and keep the list in one constant so it can change without a redesign.
+Pick list, shown on the setup page. Both tags were checked against the Ollama library on 2026-12-11 (`gemma4:e4b` 6.6 GB, `gemma4:12b` 7.7 to 8.0 GB), and keep the list in one constant so it can change without a redesign.
 
 | Use | Model (Ollama tag) | Download | Needs |
 |---|---|---|---|
-| Posts and threads (default) | Gemma 4 E4B (`gemma4:e4b`) | about 5 GB | 8 GB RAM |
-| Long posts, UGC and reel scripts (better quality) | Gemma 4 12B (`gemma4:12b`) | about 7 GB | 16 GB RAM |
+| Posts and threads (default) | Gemma 4 E4B (`gemma4:e4b`) | about 7 GB | 8 GB RAM |
+| Long posts, UGC and reel scripts (better quality) | Gemma 4 12B (`gemma4:12b`) | about 8 GB | 16 GB RAM |
 
 - Both are general instruction models under the Apache 2.0 licence, and both can return JSON that matches a schema (Ollama's `format`). harpy's writer needs that, because it returns a hook, the posts, an image prompt and a suggested time.
 - A tweet-only fine-tune exists (`distil-labs/distil-qwen3.5-4b-tweet-writer`, about 3 GB). It isn't in the list: it was trained on bare tweets, not harpy's structured output, and a blind test rated it below the base models. Revisit it if the default model's X posts read poorly.
@@ -52,7 +52,7 @@ Pick list, shown on the setup page. Verify each tag against the Ollama library a
 
 - Windows 10 or 11, macOS 12 or later, or Linux.
 - 8 GB of RAM for the default model, or 16 GB for the better one.
-- About 6 GB of free disk for the default model, or 8 GB for the better one.
+- About 8 GB of free disk for the default model, or 10 GB for the better one.
 - Chrome or Edge (version 142 or later), or Firefox. Not Safari.
 - A graphics card isn't needed. With one, drafts are faster.
 
@@ -67,7 +67,7 @@ A new "Local writer" section on the Settings page (a card, following the Setting
    - Linux: a systemd override that sets `Environment="OLLAMA_ORIGINS=<app origin>"`, then `sudo systemctl restart ollama`.
    - `<app origin>` is the origin the page is served from, so previews work too.
 3. **Allow the local connection in the browser.** Chrome and Edge ask for permission to reach local devices (`loopback-network`). The page asks from a button click, says why first, and shows how to allow it if it was blocked.
-4. **Download the model.** A button calls Ollama's pull API and shows a progress bar. The person picks the default or the better model; the page recommends one based on `navigator.deviceMemory` when the browser reports it.
+4. **Download the model.** A button calls Ollama's pull API and shows a progress bar. The person picks the default or the better model; the page recommends the default model and warns when `navigator.deviceMemory` reports less than 8 GB (Chrome never reports more than 8, so it can't detect 16).
 5. **Test.** "Write a test post" runs one short prompt and shows the result and the time it took.
 
 **Status check.** It runs on load and after each step, and calls `http://localhost:11434/api/version` and then `/api/tags`. Status lines:
@@ -102,7 +102,7 @@ The status is stored only in the browser, along with the chosen model and "use t
   - Voice notes: 10 a day.
 - The owner (`HARPY_OWNER_EMAIL`) is never capped. The hourly limits and the $5 per-session budget still apply to everyone.
 - The counts use the existing Redis limiter, keyed by user. A cloud turn is counted once, where it starts: the web chat send, the Studio cloud run, and the WhatsApp and Slack inbound turn. The builder finds the one place each channel can count it, including Studio runs started from the browser through eve's sessions API.
-- Web counts are enforced on the server, in the eve auth function (`betterAuthEveAuth` in `lib/eve-auth.ts`) for requests that send a message, not only in the browser. Today the hourly `chat:send` limit is checked by a server action the browser calls first, so anyone who calls eve's session API directly skips it (access-requests final review, Important 1). When the server refuses a message for the cap, it answers 429 with the cap copy, and the browser shows it. Moving the hourly limit to the same place, so it isn't counted twice, is part of this work.
+- Web counts are enforced on the server, in the eve auth function (`betterAuthEveAuth` in `lib/eve-auth.ts`) for requests that send a message, not only in the browser. Today the hourly `chat:send` limit is checked by a server action the browser calls first, so anyone who calls eve's session API directly skips it (access-requests final review, Important 1). When the server refuses a message for the cap, it answers with eve's documented 403 (`ForbiddenError`, code `daily_cap`) and the cap copy. The browser checks the cap first without spending it and shows the copy, so only direct API callers see the 403. Moving the hourly limit to the same place, so it isn't counted twice, is part of this work.
 - When a cap is reached:
   - harpy cloud turns: "You've used today's 20 harpy messages. Studio can keep drafting with the local writer on your computer. More messages tomorrow."
   - Images: "You've used today's 3 images. More tomorrow."

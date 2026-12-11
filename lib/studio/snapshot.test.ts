@@ -61,6 +61,7 @@ vi.mock("@/lib/db/client", () => ({
 mocks.tableName = (t) => getTableName(t as never);
 const { loadStudioSnapshot, STUDIO_IDEA_LIMIT, UP_NEXT_LIMIT } = await import("@/lib/studio/snapshot");
 
+const viewer = { id: "user-1", email: "person@x.com" };
 const dialect = new PgDialect();
 const render = (node: unknown) => dialect.sqlToQuery(node as never);
 const ts = (iso: string) => new Date(iso);
@@ -113,7 +114,7 @@ beforeEach(() => {
 describe("loadStudioSnapshot", () => {
   it("excludes eval ideas, scopes every query to the brand and orders upNext", async () => {
     mocks.results = { idea: [ideaRow("i1")], "draft+join": [{ draft: draftRow("d9", "x") }] };
-    const snap = await loadStudioSnapshot("brand-1", "user-1");
+    const snap = await loadStudioSnapshot("brand-1", viewer);
 
     expect(snap.timezone).toBe("Asia/Kolkata");
     expect(mocks.getBrandSettings).toHaveBeenCalledWith("brand-1");
@@ -146,7 +147,7 @@ describe("loadStudioSnapshot", () => {
       idea: [ideaRow("i1")],
       draft: [draftRow("t", "threads"), draftRow("l", "linkedin"), draftRow("x", "x")],
     };
-    const snap = await loadStudioSnapshot("brand-1", "user-1");
+    const snap = await loadStudioSnapshot("brand-1", viewer);
     expect(snap.ideas[0].drafts.map((d) => d.platform)).toEqual(["x", "linkedin", "threads"]);
   });
 
@@ -159,7 +160,7 @@ describe("loadStudioSnapshot", () => {
         { id: "m3", blobUrl: "https://blob/m3.png" },
       ],
     };
-    const snap = await loadStudioSnapshot("brand-1", "user-1");
+    const snap = await loadStudioSnapshot("brand-1", viewer);
     expect(mocks.queries.filter((q) => q.table === "media_asset")).toHaveLength(1);
     expect(snap.ideas[0].drafts.map((d) => d.imageUrl)).toEqual([
       "https://blob/m1.png",
@@ -169,25 +170,36 @@ describe("loadStudioSnapshot", () => {
   });
 
   it("skips the media query when nothing has media", async () => {
-    const snap = await loadStudioSnapshot("brand-1", "user-1");
+    const snap = await loadStudioSnapshot("brand-1", viewer);
     expect(snap.ideas).toEqual([]);
     expect(mocks.queries.map((q) => q.table)).not.toContain("media_asset");
   });
 
   it("marks whatsapp linked when it is configured and the viewer has a number", async () => {
-    const snap = await loadStudioSnapshot("brand-1", "user-1");
+    const snap = await loadStudioSnapshot("brand-1", viewer);
     expect(snap.whatsappLinked).toBe(true);
     expect(mocks.findWhatsAppRecipient).toHaveBeenCalledWith("brand-1", "user-1");
   });
 
   it("is not linked when the viewer has no number", async () => {
     mocks.findWhatsAppRecipient.mockResolvedValue(null);
-    expect((await loadStudioSnapshot("brand-1", "user-1")).whatsappLinked).toBe(false);
+    expect((await loadStudioSnapshot("brand-1", viewer)).whatsappLinked).toBe(false);
   });
 
   it("is not linked, and looks nothing up, when whatsapp is not configured", async () => {
     mocks.isWhatsAppConfigured.mockReturnValue(false);
-    expect((await loadStudioSnapshot("brand-1", "user-1")).whatsappLinked).toBe(false);
+    expect((await loadStudioSnapshot("brand-1", viewer)).whatsappLinked).toBe(false);
     expect(mocks.findWhatsAppRecipient).not.toHaveBeenCalled();
+  });
+
+  it("marks the owner, and only the owner", async () => {
+    vi.stubEnv("HARPY_OWNER_EMAIL", "owner@x.com");
+    expect((await loadStudioSnapshot("brand-1", { id: "user-1", email: " Owner@X.com " })).isOwner).toBe(true);
+    expect((await loadStudioSnapshot("brand-1", viewer)).isOwner).toBe(false);
+  });
+
+  it("marks nobody as the owner when no owner is set", async () => {
+    vi.stubEnv("HARPY_OWNER_EMAIL", "");
+    expect((await loadStudioSnapshot("brand-1", { id: "user-1", email: "owner@x.com" })).isOwner).toBe(false);
   });
 });

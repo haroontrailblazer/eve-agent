@@ -10,6 +10,11 @@ vi.mock("@/lib/link-codes", async (importOriginal) => ({
   redeemLinkCode: (...args: unknown[]) => redeemLinkCode(...args),
 }));
 
+vi.mock("@/lib/caps/daily", () => ({
+  spendDailyCap: vi.fn().mockResolvedValue({ ok: true }),
+  peekDailyCap: vi.fn().mockResolvedValue({ ok: true }),
+}));
+
 const findSlackThreadBrand = vi.fn();
 const claimSlackThread = vi.fn();
 vi.mock("@/lib/db/slack-threads", () => ({
@@ -23,8 +28,11 @@ vi.mock("@/lib/db/brands", () => ({
   findUserIdByEmail: (...args: unknown[]) => findUserIdByEmail(...args),
 }));
 
+import { spendDailyCap } from "@/lib/caps/daily";
+import { CAP_COPY } from "@/lib/caps/limits";
 import {
   decideSlackInbound,
+  decideSlackInputResponse,
   resolveSlackAuth,
   resolveSlackInputAuth,
   SLACK_COPY,
@@ -108,6 +116,51 @@ describe("decideSlackInbound", () => {
     resolveChannelAuth.mockResolvedValue(linkedAuth);
 
     await expect(decideSlackInbound(base)).resolves.toEqual({ auth: linkedAuth, kind: "turn" });
+  });
+
+  it("a refused cloud turn returns a reply with CAP_COPY.cloudTurns", async () => {
+    resolveChannelAuth.mockResolvedValue(linkedAuth);
+    const spendCloudTurn = vi.fn().mockResolvedValue({ ok: false, message: CAP_COPY.cloudTurns, retryAfter: 60 });
+
+    await expect(decideSlackInbound({ ...base, spendCloudTurn })).resolves.toEqual({
+      kind: "reply",
+      text: CAP_COPY.cloudTurns,
+    });
+    expect(spendCloudTurn).toHaveBeenCalledWith(linkedAuth);
+  });
+
+  it("answers a refused mention with the cap copy", async () => {
+    resolveChannelAuth.mockResolvedValue(linkedAuth);
+    const spendCloudTurn = vi.fn().mockResolvedValue({ ok: false, message: CAP_COPY.cloudTurns, retryAfter: 60 });
+
+    await expect(decideSlackInbound({ ...mention, spendCloudTurn })).resolves.toEqual({
+      kind: "reply",
+      text: CAP_COPY.cloudTurns,
+    });
+  });
+
+  it("drops a refused plain message in a thread harpy is in, without posting the cap copy", async () => {
+    resolveChannelAuth.mockResolvedValue(linkedAuth);
+    findSlackThreadBrand.mockResolvedValue("b1");
+    const spendCloudTurn = vi.fn().mockResolvedValue({ ok: false, message: CAP_COPY.cloudTurns, retryAfter: 60 });
+
+    await expect(decideSlackInbound({ ...plain, spendCloudTurn })).resolves.toEqual({ kind: "drop" });
+    expect(spendCloudTurn).toHaveBeenCalledWith(linkedAuth);
+  });
+
+  it("spendCloudTurn is not called for drop or other-brand replies", async () => {
+    const spendCloudTurn = vi.fn().mockResolvedValue({ ok: true });
+
+    resolveChannelAuth.mockResolvedValue(null);
+    await decideSlackInbound({ ...base, isDirect: false, spendCloudTurn });
+    await decideSlackInbound({ ...base, spendCloudTurn });
+
+    resolveChannelAuth.mockResolvedValue(linkedAuth);
+    findSlackThreadBrand.mockResolvedValue("b-owner");
+    await decideSlackInbound({ ...mention, spendCloudTurn });
+    await decideSlackInbound({ ...plain, spendCloudTurn });
+
+    expect(spendCloudTurn).not.toHaveBeenCalled();
   });
 
   it("hints to an unlinked DM or mention", async () => {
@@ -306,5 +359,66 @@ describe("resolveSlackInputAuth", () => {
     resolveChannelAuth.mockResolvedValue(null);
 
     await expect(resolveSlackInputAuth(input)).resolves.toBeNull();
+  });
+});
+
+describe("decideSlackInputResponse", () => {
+  const continueAnswer = { optionId: "continue", requestId: "wrun_A:3:limit:usage:0" };
+  const input = { defaultAuth, threadKey: "C1:171.1" };
+
+  beforeEach(() => {
+    resolveChannelAuth.mockResolvedValue(linkedAuth);
+    findSlackThreadBrand.mockResolvedValue("b1");
+    vi.mocked(spendDailyCap).mockClear();
+  });
+
+  it("accepts a tool approval without spending", async () => {
+    const spendCloudTurn = vi.fn();
+
+    await expect(
+      decideSlackInputResponse({ ...input, inputResponses: [{ optionId: "approve", requestId: "call_1" }], spendCloudTurn }),
+    ).resolves.toEqual({ kind: "accept", auth: linkedAuth });
+    expect(spendCloudTurn).not.toHaveBeenCalled();
+  });
+
+  it("spends a cloud turn for a session-limit Continue, then accepts it", async () => {
+    const spendCloudTurn = vi.fn().mockResolvedValue({ ok: true });
+
+    await expect(decideSlackInputResponse({ ...input, inputResponses: [continueAnswer], spendCloudTurn })).resolves.toEqual({
+      kind: "accept",
+      auth: linkedAuth,
+    });
+    expect(spendCloudTurn).toHaveBeenCalledWith(linkedAuth);
+  });
+
+  it("refuses a Continue past the cap with the cap copy", async () => {
+    const spendCloudTurn = vi.fn().mockResolvedValue({ ok: false, message: CAP_COPY.cloudTurns, retryAfter: 60 });
+
+    await expect(decideSlackInputResponse({ ...input, inputResponses: [continueAnswer], spendCloudTurn })).resolves.toEqual({
+      kind: "refuse",
+      reply: CAP_COPY.cloudTurns,
+    });
+  });
+
+  it("refuses another brand silently, spending nothing", async () => {
+    findSlackThreadBrand.mockResolvedValue("b2");
+    const spendCloudTurn = vi.fn();
+
+    await expect(decideSlackInputResponse({ ...input, inputResponses: [continueAnswer], spendCloudTurn })).resolves.toEqual({
+      kind: "refuse",
+      reply: null,
+    });
+    expect(spendCloudTurn).not.toHaveBeenCalled();
+  });
+
+  it("counts a Continue against the responder's own cap, with their email for the owner exemption", async () => {
+    await decideSlackInputResponse({ ...input, inputResponses: [continueAnswer] });
+
+    expect(spendDailyCap).toHaveBeenCalledWith({
+      kind: "cloudTurns",
+      userId: "user-1",
+      brandId: "b1",
+      email: "owner@example.com",
+    });
   });
 });

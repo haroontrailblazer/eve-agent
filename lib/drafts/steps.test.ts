@@ -233,6 +233,7 @@ describe("prepareDrafting", () => {
         preferences: ["No hashtags"],
         allowLinksOnX: false,
         redraft: false,
+        generateImages: true,
         sources: [
           { url: null, title: null, text: "Notes" },
           { url: "https://a.co/post", title: "A", text: "Body" },

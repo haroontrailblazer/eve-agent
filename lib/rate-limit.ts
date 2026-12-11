@@ -1,6 +1,6 @@
 import { getRedis } from "@/lib/redis";
 
-type LimitOptions = {
+export type LimitOptions = {
   readonly key: string;
   readonly limit: number;
   readonly prefix: string;
@@ -35,5 +35,22 @@ export async function enforceRateLimit(options: LimitOptions) {
   if (count > options.limit) {
     const retryAfter = options.windowSeconds - (now % options.windowSeconds);
     throw new RateLimitError(retryAfter);
+  }
+}
+
+// Throws when the current window already holds `limit` uses. Never spends one.
+export async function assertUnderRateLimit(options: LimitOptions) {
+  const client = getRedis();
+
+  if (!client) {
+    return;
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+  const windowId = Math.floor(now / options.windowSeconds);
+  const count = Number((await client.get(`rate:${options.prefix}:${options.key}:${windowId}`)) ?? 0);
+
+  if (count >= options.limit) {
+    throw new RateLimitError(options.windowSeconds - (now % options.windowSeconds));
   }
 }

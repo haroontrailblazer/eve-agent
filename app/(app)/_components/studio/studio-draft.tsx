@@ -1,16 +1,18 @@
 import type { ReactNode } from "react";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { retryDraftAction } from "@/app/actions/calendar";
-import { approveDraftAction, restoreDraftAction, skipDraftAction } from "@/app/actions/studio";
+import { approveDraftAction, generateDraftImageAction, restoreDraftAction, skipDraftAction } from "@/app/actions/studio";
 import { DraftCard } from "@/components/harpy/draft-card";
 import { showRequestError } from "@/components/harpy/show-request-error";
 import { canApply, toDisplayStatus } from "@/lib/drafts/state";
 import type { StudioDraft as StudioDraftRecord } from "@/lib/studio/types";
 import { Button } from "@/components/ui/button";
 import { canReview, draftMeta, draftWarnings, formatLocalTime, isRevising } from "@/lib/studio/view-model";
+import { localTargetLine } from "@/lib/studio/local-writer-view";
 import { PLATFORMS } from "@/lib/platforms";
 import { DraftEditor } from "./draft-editor";
+import type { LocalWriter } from "./use-local-writer";
 import { STUDIO_ACTION_FAILED_MESSAGE } from "./use-studio-snapshot";
 
 export type DraftReview = "approve" | "skip" | "restore";
@@ -65,12 +67,14 @@ export function useDraftReview(refresh: () => Promise<void>) {
 }
 
 // A draft card with the actions its state allows. Edit swaps the text for the
-// editor; the card's own actions hide while it is open.
+// editor; the card's own actions hide while it is open. A change being written
+// on this computer shows its progress on the card.
 export function StudioDraft({
   draft,
   isBusy,
   isEditing,
   isSelected,
+  localWriter,
   now,
   onEditChange,
   onReview,
@@ -84,14 +88,22 @@ export function StudioDraft({
   readonly isSelected: boolean;
   readonly isBusy: boolean;
   readonly isEditing: boolean;
+  readonly localWriter: LocalWriter;
   readonly onSelect: () => void;
   readonly onReview: (action: DraftReview) => void;
   readonly onEditChange: (editing: boolean) => void;
   readonly refresh: () => Promise<void>;
 }) {
   const editing = isEditing && canApply("edit", draft.status);
-  // Approve hides while harpy revises the draft (see canReview).
-  const allows = (action: Parameters<typeof canApply>[0]) => !editing && canReview(draft, action, now);
+  const localRevision = localWriter.revisions[draft.id];
+  // Approve hides while harpy revises the draft (see canReview), here or on
+  // this computer.
+  const allows = (action: Parameters<typeof canApply>[0]) =>
+    !editing && canReview(draft, action, now) && !(action === "approve" && localRevision);
+  const { holdRevisionRun } = localWriter;
+
+  // Unmounting the card stops its local revision.
+  useEffect(() => holdRevisionRun(draft.id), [holdRevisionRun, draft.id]);
 
   return (
     <div className="scroll-m-4" id={draftElementId(draft.id)} onClickCapture={onSelect}>
@@ -99,7 +111,7 @@ export function StudioDraft({
         imageUrl={draft.imageUrl ?? undefined}
         isBusy={isBusy}
         isSelected={isSelected}
-        isWorking={isRevising(draft, now)}
+        isWorking={localRevision !== undefined || isRevising(draft, now)}
         meta={draftMeta(draft, timezone)}
         onApprove={allows("approve") ? () => onReview("approve") : undefined}
         onEdit={allows("edit") ? () => onEditChange(true) : undefined}
@@ -109,10 +121,50 @@ export function StudioDraft({
         status={toDisplayStatus(draft.status)}
         text={draft.text}
         warnings={draftWarnings(draft)}
+        workingLabel={localRevision ? localTargetLine(localRevision.label, localRevision.state) : undefined}
       >
-        {editing ? <DraftEditor draft={draft} onClose={() => onEditChange(false)} refresh={refresh} /> : undefined}
+        {editing ? (
+          <DraftEditor
+            draft={draft}
+            localWriter={localWriter}
+            onClose={() => onEditChange(false)}
+            refresh={refresh}
+          />
+        ) : undefined}
       </DraftCard>
+      <GenerateImage draft={draft} refresh={refresh} />
       <PublishStatus draft={draft} refresh={refresh} timezone={timezone} />
+    </div>
+  );
+}
+
+// A post draft keeps its image prompt until someone asks for the image, so a
+// draft with a prompt and no image offers a Generate image button.
+function GenerateImage({ draft, refresh }: { readonly draft: StudioDraftRecord; readonly refresh: () => Promise<void> }) {
+  const [generating, setGenerating] = useState(false);
+
+  if (!draft.imagePrompt?.trim() || draft.mediaIds.length > 0 || draft.status !== "pending_review") return null;
+
+  async function generate() {
+    if (generating) return;
+    setGenerating(true);
+    try {
+      const result = await generateDraftImageAction({ draftId: draft.id, expectedRevision: draft.revision });
+      if (result.ok) toast.success("Image added to the draft.");
+      else showRequestError(result.message);
+    } catch {
+      showRequestError(STUDIO_ACTION_FAILED_MESSAGE);
+    } finally {
+      await refresh();
+      setGenerating(false);
+    }
+  }
+
+  return (
+    <div className="mt-1 px-1">
+      <Button disabled={generating} onClick={generate} size="sm" type="button" variant="outline">
+        {generating ? "Generating image..." : "Generate image"}
+      </Button>
     </div>
   );
 }

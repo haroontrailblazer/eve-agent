@@ -18,6 +18,7 @@ import { IdeaItem } from "./idea-item";
 import { KeyboardHelpDialog } from "./keyboard-help-dialog";
 import { draftElementId, useDraftReview } from "./studio-draft";
 import { StudioRail } from "./studio-rail";
+import { useLocalWriter } from "./use-local-writer";
 import {
   STUDIO_ACTION_FAILED_MESSAGE,
   STUDIO_SIGNED_OUT_MESSAGE,
@@ -45,6 +46,7 @@ export function StudioView() {
   const { requestSignIn } = useChatShell();
   const { snapshot, error, refresh } = useStudioSnapshot();
   const { busyIds, review } = useDraftReview(refresh);
+  const localWriter = useLocalWriter({ isOwner: snapshot?.isOwner ?? null, refresh });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editingIds, setEditingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [helpOpen, setHelpOpen] = useState(false);
@@ -97,10 +99,11 @@ export function StudioView() {
     }
 
     // The keys follow the buttons: they act only where the card shows that
-    // button (so A does nothing while harpy revises the draft), and not while
-    // its editor is open.
+    // button (so A does nothing while harpy revises the draft, here or on this
+    // computer), and not while its editor is open.
     const draft = snapshot.ideas.flatMap((idea) => idea.drafts).find((item) => item.id === selectedId);
     if (!draft || editingIds.has(draft.id) || !canReview(draft, action.type, new Date(snapshot.now))) return;
+    if (action.type === "approve" && localWriter.revisions[draft.id]) return;
 
     if (action.type === "edit") {
       setEditing(draft.id, true);
@@ -159,6 +162,7 @@ export function StudioView() {
                 editingIds={editingIds}
                 idea={idea}
                 key={idea.id}
+                localWriter={localWriter}
                 now={now}
                 onEditChange={setEditing}
                 onReview={(draft, action) => void review(draft, action)}
@@ -194,7 +198,7 @@ export function StudioView() {
       {offerZone && !signedOut ? <TimezoneNotice refresh={refresh} zone={offerZone} /> : null}
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
         <div className="flex min-w-0 flex-col gap-6">
-          {signedOut ? null : <IdeaComposer refresh={refresh} />}
+          {signedOut ? null : <IdeaComposer localWriter={localWriter} refresh={refresh} />}
           {body}
         </div>
         <StudioRail

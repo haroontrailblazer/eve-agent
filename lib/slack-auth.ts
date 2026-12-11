@@ -1,5 +1,7 @@
 import type { AuthResult } from "eve/channels/auth";
 import { getOwnerEmail } from "@/lib/allowlist";
+import { type DailyCapResult, spendDailyCap } from "@/lib/caps/daily";
+import { continuesSessionLimit } from "@/lib/caps/session-limit";
 import { findOwnedBrandId, findUserIdByEmail } from "@/lib/db/brands";
 import { claimSlackThread, findSlackThreadBrand } from "@/lib/db/slack-threads";
 import { resolveChannelAuth } from "@/lib/channel-auth";
@@ -71,6 +73,17 @@ async function findOwnerBrandId(): Promise<string | null> {
   return ownerUserId ? findOwnedBrandId(ownerUserId) : null;
 }
 
+function capInput(auth: AuthResult, brandId: string) {
+  const email = auth.attributes.email;
+
+  return {
+    kind: "cloudTurns",
+    userId: auth.principalId,
+    brandId,
+    email: typeof email === "string" ? email : null,
+  } as const;
+}
+
 export type SlackInboundDecision =
   | { readonly kind: "turn"; readonly auth: AuthResult }
   | { readonly kind: "reply"; readonly text: string }
@@ -84,6 +97,8 @@ export async function decideSlackInbound(input: {
   readonly threadKey: string;
   // Whether harpy already has a session in this thread. Called lazily, at most once.
   readonly isSubscribed: () => Promise<boolean>;
+  // Counts the sender's daily cloud turn. Defaults to the real cap.
+  readonly spendCloudTurn?: (auth: AuthResult) => Promise<DailyCapResult>;
 }): Promise<SlackInboundDecision> {
   let subscribed: Promise<boolean> | null = null;
   const isSubscribed = () => (subscribed ??= input.isSubscribed());
@@ -124,7 +139,16 @@ export async function decideSlackInbound(input: {
   }
 
   if (threadBrandId === senderBrandId) {
-    return { auth, kind: "turn" };
+    const spend = input.spendCloudTurn ?? ((who: AuthResult) => spendDailyCap(capInput(who, senderBrandId)));
+    const spent = await spend(auth);
+
+    if (spent.ok) {
+      return { auth, kind: "turn" };
+    }
+
+    // In a busy thread the cap copy would be posted for everyone to see, on
+    // every message, so only a DM or a mention gets it.
+    return addressed ? { kind: "reply", text: spent.message } : { kind: "drop" };
   }
 
   return addressed ? { kind: "reply", text: SLACK_COPY.otherBrandThread } : { kind: "drop" };
@@ -146,4 +170,39 @@ export async function resolveSlackInputAuth(input: {
   const threadBrandId = (await findSlackThreadBrand(input.threadKey)) ?? (await findOwnerBrandId());
 
   return threadBrandId === responderBrandId ? auth : null;
+}
+
+export type SlackInputDecision =
+  | { readonly kind: "accept"; readonly auth: AuthResult }
+  // reply is the copy to post in the thread, or null to refuse silently.
+  | { readonly kind: "refuse"; readonly reply: string | null };
+
+// A button click or modal answer, with the thread rule of resolveSlackInputAuth.
+// Approving eve's session-limit prompt starts a new usage window, so it spends
+// the responder's cloud turn; past the cap it is refused and the prompt stays.
+export async function decideSlackInputResponse(input: {
+  readonly defaultAuth: SlackAuth | null;
+  readonly threadKey: string;
+  readonly inputResponses: readonly unknown[];
+  // Counts the responder's daily cloud turn. Defaults to the real cap.
+  readonly spendCloudTurn?: (auth: AuthResult) => Promise<DailyCapResult>;
+}): Promise<SlackInputDecision> {
+  const auth = await resolveSlackInputAuth(input);
+
+  if (!auth) {
+    return { kind: "refuse", reply: null };
+  }
+
+  if (continuesSessionLimit(input.inputResponses)) {
+    // resolveSlackInputAuth only accepts a responder with a brand.
+    const brandId = String(auth.attributes.brandId);
+    const spend = input.spendCloudTurn ?? ((who: AuthResult) => spendDailyCap(capInput(who, brandId)));
+    const spent = await spend(auth);
+
+    if (!spent.ok) {
+      return { kind: "refuse", reply: spent.message };
+    }
+  }
+
+  return { kind: "accept", auth };
 }

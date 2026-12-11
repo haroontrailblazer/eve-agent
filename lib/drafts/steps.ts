@@ -1,27 +1,17 @@
 import type { WorkflowStepToolContext } from "eve/tools";
-import { exemplarsFor, loadBriefContext } from "@/lib/drafts/brief-context";
-import { ideaSourceChannel, resolveTargets, type DraftPostsInput } from "@/lib/drafts/input";
+import { ideaSourceChannel, type DraftPostsInput } from "@/lib/drafts/input";
 import { DRAFT_RUNS_PER_HOUR, REVISIONS_PER_HOUR } from "@/lib/drafts/limits";
-import { containsLink } from "@/lib/drafts/lint";
 import type { DraftingDeps, DraftingPlan, RevisionPlan, SavePieceResult } from "@/lib/drafts/orchestrate";
-import type { ContentPieceRecord, DraftRecord, IdeaRecord } from "@/lib/drafts/records";
+import { buildDraftingPlan, buildRevisionPlan } from "@/lib/drafts/plan";
 import {
   clearIdeaRequested,
-  createIdea,
-  getDraft,
-  getIdea,
   IdeaNotFoundError,
-  listDraftsForIdea,
-  listPiecesForIdea,
   saveContentPiece,
   saveGeneratedDraft,
   setDraftMedia,
   setPieceMedia,
   type SaveGeneratedDraftInput,
 } from "@/lib/drafts/store";
-import { canApply } from "@/lib/drafts/state";
-import type { DraftTarget } from "@/lib/drafts/types";
-import type { DraftSource } from "@/lib/drafts/writer";
 import { errorMessage } from "@/lib/mcp-client";
 import { getMediaAsset } from "@/lib/media/assets";
 import { isAllowedImageType } from "@/lib/media/limits";
@@ -36,7 +26,11 @@ import { enforceRateLimit, RateLimitError } from "@/lib/rate-limit";
 //
 // The workflow bundle keeps this module's non-step code, so I/O belongs
 // inside the step bodies: a module-level helper that calls the database
-// would pull node:crypto into the bundle and fail the build.
+// would pull node:crypto into the bundle and fail the build. The plan
+// builders live in plan.ts for that reason.
+//
+// The local writer's server actions also call these steps directly. Outside
+// a workflow, "use step" is only a string and they run as plain functions.
 
 const HOUR_SECONDS = 3_600;
 
@@ -46,19 +40,6 @@ function authAttributes(ctx: WorkflowStepToolContext): Record<string, unknown> |
   const auth = (ctx as { session?: { auth?: { current?: unknown; initiator?: unknown } } }).session?.auth;
   const current = (auth?.current ?? auth?.initiator) as { attributes?: Record<string, unknown> } | undefined;
   return current?.attributes;
-}
-
-function existingFor(
-  target: DraftTarget,
-  drafts: readonly DraftRecord[],
-  pieces: readonly ContentPieceRecord[],
-): DraftingPlan["targets"][number]["existing"] {
-  if (target.kind === "post") {
-    const found = drafts.find((draft) => draft.platform === target.platform);
-    return found ? { draftId: found.id, revision: found.revision } : null;
-  }
-  const found = pieces.find((piece) => piece.kind === target.piece);
-  return found ? { pieceId: found.id } : null;
 }
 
 export async function prepareDrafting(
@@ -101,65 +82,14 @@ export async function prepareDrafting(
     return { ok: false, message: `Couldn't check the drafting limit: ${errorMessage(error)}` };
   }
 
-  const sources: DraftSource[] = (input.sources ?? []).map((source) => ({
-    url: source.url?.trim() || null,
-    title: source.title?.trim() || null,
-    text: source.text,
-  }));
-
-  let saved: IdeaRecord | null = null;
-  if (ideaId !== "") {
-    saved = await getIdea(brandId, ideaId);
-    if (!saved) return { ok: false, message: "That idea is gone." };
-  }
-
-  const [context, drafts, pieces] = await Promise.all([
-    loadBriefContext(brandId),
-    saved ? listDraftsForIdea(brandId, saved.id) : [],
-    saved ? listPiecesForIdea(brandId, saved.id) : [],
-  ]);
-  const targets = resolveTargets(input, saved?.requested ?? null);
-
-  // The idea is written last: a failed read retries this whole step, and must
-  // not leave a second copy of the idea behind.
-  const firstUrl = sources.find((source) => source.url !== null)?.url ?? null;
-  const idea =
-    saved ??
-    (await createIdea({
-      brandId,
-      userId,
-      text: ideaText,
-      sourceKind: input.sourceKind ?? (firstUrl ? "link" : "text"),
-      sourceChannel: ideaSourceChannel(authAttributes(ctx)),
-      sourceRef: firstUrl ?? ownerMediaId,
-      requested: {
-        platforms: targets.flatMap((target) => (target.kind === "post" ? [target.platform] : [])),
-        pieces: targets.flatMap((target) => (target.kind === "piece" ? [target.piece] : [])),
-      },
-    }));
-
-  return {
-    ok: true,
+  const built = await buildDraftingPlan({
     brandId,
-    userId,
-    plan: {
-      ideaId: idea.id,
-      now: context.now,
-      timezone: context.timezone,
-      voiceGuide: context.voiceGuide,
-      preferences: context.preferences,
-      idea: idea.text,
-      sources,
-      allowLinksOnX: input.allowLinksOnX ?? false,
-      redraft: input.redraft ?? false,
-      ownerMediaId,
-      targets: targets.map((target) => ({
-        target,
-        exemplars: exemplarsFor(context.examples, target, idea.text),
-        existing: existingFor(target, drafts, pieces),
-      })),
-    },
-  };
+    run: input,
+    generateImages: true,
+    newIdea: { userId, sourceChannel: ideaSourceChannel(authAttributes(ctx)) },
+  });
+  if (!built.ok) return built;
+  return { ok: true, brandId, userId, plan: built.plan };
 }
 
 export async function saveDraftStep(input: SaveGeneratedDraftInput): ReturnType<typeof saveGeneratedDraft> {
@@ -256,43 +186,9 @@ export async function prepareRevision(
     return refuse(`Couldn't check the revision limit: ${errorMessage(error)}`);
   }
 
-  const draft = await getDraft(brandId, input.draftId);
-  if (!draft) return refuse("That draft is gone.");
-  if (!canApply("edit", draft.status)) return refuse("That draft can't be changed now.");
-
-  // A revision has no stored sources. If the idea is gone, the draft's own
-  // text stands in for it.
-  const idea = await getIdea(brandId, draft.ideaId);
-  const ideaText = idea?.text ?? draft.text;
-  const target: DraftTarget = { kind: "post", platform: draft.platform };
-  const context = await loadBriefContext(brandId);
-
-  return {
-    ok: true,
-    brandId,
-    userId,
-    plan: {
-      draftId: draft.id,
-      revision: draft.revision,
-      brief: {
-        target,
-        now: context.now,
-        timezone: context.timezone,
-        voiceGuide: context.voiceGuide,
-        preferences: context.preferences,
-        exemplars: exemplarsFor(context.examples, target, ideaText),
-        idea: ideaText,
-        sources: [],
-        // Allowed when the owner asks for a link, and a link the owner
-        // already accepted on X is not repaired away.
-        allowLinksOnX: input.allowLinksOnX === true || (draft.platform === "x" && containsLink(draft.text)),
-      },
-      currentPosts: draft.posts,
-      instruction: input.instruction,
-      regenerateImage: input.regenerateImage ?? false,
-      existingImagePrompt: draft.imagePrompt,
-    },
-  };
+  const built = await buildRevisionPlan({ ...input, brandId });
+  if (!built.ok) return refuse(built.message);
+  return { ok: true, brandId, userId, plan: built.plan };
 }
 
 export async function completeRevisionStep(input: Parameters<typeof completeRevision>[0]): Promise<ReviewResult> {

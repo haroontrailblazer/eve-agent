@@ -1,4 +1,6 @@
 import type { AuthResult } from "eve/channels/auth";
+import { type DailyCapResult, peekDailyCap, spendDailyCap } from "@/lib/caps/daily";
+import type { DailyCapKind } from "@/lib/caps/limits";
 import { resolveChannelAuth } from "@/lib/channel-auth";
 import { getDraft } from "@/lib/drafts/store";
 import { parseLinkCommand, redeemLinkCode } from "@/lib/link-codes";
@@ -58,6 +60,8 @@ export type InboundDeps = {
   readonly requestRevision: typeof requestRevision;
   readonly getDraft: typeof getDraft;
   readonly transcribe: typeof transcribeVoiceNote;
+  readonly spendCap: (kind: DailyCapKind, auth: AuthResult) => Promise<DailyCapResult>;
+  readonly peekCap: (kind: DailyCapKind, auth: AuthResult) => Promise<DailyCapResult>;
   readonly send: typeof sendWhatsApp;
   readonly sendReviewCards: typeof sendReviewCards;
   readonly now: () => Date;
@@ -73,10 +77,23 @@ const REAL_DEPS: InboundDeps = {
   requestRevision,
   getDraft,
   transcribe: transcribeVoiceNote,
+  spendCap: (kind, auth) => spendDailyCap(capInput(kind, auth)),
+  peekCap: (kind, auth) => peekDailyCap(capInput(kind, auth)),
   send: sendWhatsApp,
   sendReviewCards,
   now: () => new Date(),
 };
+
+function capInput(kind: DailyCapKind, auth: AuthResult) {
+  const { brandId, email } = auth.attributes ?? {};
+
+  return {
+    kind,
+    userId: auth.principalId,
+    brandId: typeof brandId === "string" ? brandId : "",
+    email: typeof email === "string" ? email : null,
+  };
+}
 
 const VOICE_TIMEOUT_MS = 30_000;
 
@@ -196,6 +213,12 @@ export async function planInbound(message: InboundMessage, overrides: Partial<In
   // 7. Voice.
   const audio = attachments.find((attachment) => attachment.type === "audio");
   if (audio) {
+    // A voice note is also a cloud turn, so check that cap before spending a voice note.
+    const cloud = await deps.peekCap("cloudTurns", auth);
+    if (!cloud.ok) return { kind: "reply", text: cloud.message };
+    const voiceCap = await deps.spendCap("voiceNotes", auth);
+    if (!voiceCap.ok) return { kind: "reply", text: voiceCap.message };
+
     try {
       if (!audio.fetchData) throw new Error("The voice note has no data.");
       const download = AbortSignal.timeout(VOICE_TIMEOUT_MS);
@@ -210,7 +233,11 @@ export async function planInbound(message: InboundMessage, overrides: Partial<In
     context.push(VOICE_CONTEXT);
   }
 
-  // 8. Edit target.
+  // 8. Cloud turn cap, spent before an edit marks a draft.
+  const turnCap = await deps.spendCap("cloudTurns", auth);
+  if (!turnCap.ok) return { kind: "reply", text: turnCap.message };
+
+  // 9. Edit target.
   const brandAttribute = auth.attributes?.brandId;
   const brandId = typeof brandAttribute === "string" ? brandAttribute : undefined;
   const target = brandId ? await findEditTarget(message, brandId, deps) : null;
@@ -238,7 +265,7 @@ export async function planInbound(message: InboundMessage, overrides: Partial<In
     context.push(editInstruction(target.label, target.draftId));
   }
 
-  // 9. Turn.
+  // 10. Turn.
   return { kind: "turn", auth, text, attachments, context };
 }
 

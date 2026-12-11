@@ -3,12 +3,15 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { BrandAccessError, getBrandIdForUser } from "@/lib/brand-access";
+import { peekDailyCap } from "@/lib/caps/daily";
+import { CAP_COPY } from "@/lib/caps/limits";
 import { sendToWhatsAppMessage } from "@/lib/channels/view";
 import { getBrandSettings, setBrandTimezone } from "@/lib/db/brands";
 import { findWhatsAppRecipient } from "@/lib/db/channel-identities";
 import { DRAFT_STATES, PIECE_KINDS, SOCIAL_PLATFORM_KEYS } from "@/lib/drafts/types";
 import { editTextToPlatformPosts } from "@/lib/drafts/thread-text";
 import { IDEA_MAX_CHARS, createIdea, getDraft, markIdeaRequested } from "@/lib/drafts/store";
+import { generateImageForDraft } from "@/lib/media/draft-image";
 import { scheduleMessage } from "@/lib/publish/copy";
 import { approveAndSchedule, cancelPublish } from "@/lib/publish/schedule";
 import { PLATFORMS } from "@/lib/platforms";
@@ -95,6 +98,24 @@ async function toResult(brandId: string, result: ReviewResult): Promise<StudioAc
   };
 }
 
+// A courtesy check before a Studio cloud run. eve auth spends the cap when the run's message arrives.
+// A cap refusal carries eve auth's code, so Studio can point to the local writer.
+export async function checkCloudTurnAction(): Promise<
+  { allowed: true } | { allowed: false; message: string; code?: "daily_cap" }
+> {
+  const ctx = await context();
+  if (!ctx.ok) return { allowed: false, message: ctx.message };
+
+  const daily = await peekDailyCap({
+    kind: "cloudTurns",
+    userId: ctx.viewer.id,
+    brandId: ctx.brandId,
+    email: ctx.viewer.email,
+  });
+
+  return daily.ok ? { allowed: true } : { allowed: false, message: CAP_COPY.cloudTurns, code: "daily_cap" };
+}
+
 export async function createIdeaAction(input: {
   text: string;
   platforms: ("x" | "linkedin" | "threads")[];
@@ -133,6 +154,24 @@ export async function retryIdeaAction(input: {
   if (!marked) return { ok: false, message: "That idea is gone." };
 
   return { ok: true, message: buildDraftIdeaRequest({ ideaId: marked.id, ideaText: marked.text }) };
+}
+
+export async function generateDraftImageAction(input: {
+  draftId: string;
+  expectedRevision: number;
+}): Promise<{ ok: true; url: string } | Failure> {
+  const ctx = await context();
+  if (!ctx.ok) return ctx;
+
+  const parsed = draftIdInput.extend({ expectedRevision: z.number().int().min(1) }).safeParse(input);
+  if (!parsed.success) return invalid(parsed.error);
+
+  return generateImageForDraft({
+    brandId: ctx.brandId,
+    userId: ctx.viewer.id,
+    draftId: parsed.data.draftId,
+    expectedRevision: parsed.data.expectedRevision,
+  });
 }
 
 export async function approveDraftAction(input: {

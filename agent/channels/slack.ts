@@ -5,7 +5,7 @@ import {
   type SlackMessage,
   slackChannel,
 } from "eve/channels/slack";
-import { decideSlackInbound, resolveSlackInputAuth, slackThreadKey } from "@/lib/slack-auth";
+import { decideSlackInbound, decideSlackInputResponse, slackThreadKey } from "@/lib/slack-auth";
 
 // SLACK_CONNECTOR is the UID returned by `vercel connect create slack`.
 // For local setup, create a connector with:
@@ -60,19 +60,32 @@ export default slackChannel({
   // this is a plain channel message.
   onMessage: (ctx, message) => admit(ctx, message, { isDirect: false, isMention: false }),
   // A resumed approval keeps the linked principal, not the raw Slack one, and
-  // only the brand that owns the thread may resume it.
-  onInputResponse: async (ctx) => {
+  // only the brand that owns the thread may resume it. Continue on eve's
+  // session-limit prompt spends a cloud turn; past the cap the prompt stays
+  // open and the thread gets the cap copy.
+  onInputResponse: async (ctx, submission) => {
     try {
-      const auth = await resolveSlackInputAuth({
+      const decision = await decideSlackInputResponse({
         defaultAuth: ctx.defaultAuth,
+        inputResponses: submission.inputResponses,
         threadKey: slackThreadKey(ctx.slack.channelId, ctx.slack.threadTs),
       });
 
-      return auth ? { auth } : null;
+      if (decision.kind === "accept") {
+        return { auth: decision.auth };
+      }
+
+      if (decision.reply) {
+        await ctx.slack.request("chat.postMessage", {
+          channel: ctx.slack.channelId,
+          text: decision.reply,
+          thread_ts: ctx.slack.threadTs,
+        });
+      }
     } catch (error) {
       console.error("slack input response failed", error);
-
-      return null;
     }
+
+    return null;
   },
 });

@@ -1,9 +1,9 @@
 import type { Message } from "chat";
 import { chatSdkChannel, messageToUserContent } from "eve/channels/chat-sdk";
-import { resolveChannelAuth } from "@/lib/channel-auth";
 import { createChatState, createHarpyWhatsAppAdapter } from "@/lib/whatsapp/adapter";
 import { getWhatsAppConfig } from "@/lib/whatsapp/config";
 import { runInbound, toInboundMessage } from "@/lib/whatsapp/inbound";
+import { resolveWhatsAppInputAuth } from "@/lib/whatsapp/input-auth";
 import { planWhatsAppReply, TOOL_LINE_TURN_STATE_KEY } from "@/lib/whatsapp/reply";
 import { handleIncomingAction } from "@/lib/whatsapp/review";
 import { webhookResetter, wrapWhatsAppRoutes } from "@/lib/whatsapp/route";
@@ -28,12 +28,10 @@ const bridge = chatSdkChannel({
   // The default "drop" loses messages sent while an earlier one is handled.
   concurrency: "concurrent",
   turnPolicy: "steer",
-  resolveInputAuth: (event) =>
-    resolveChannelAuth({
-      channel: "whatsapp",
-      externalId: event.user.userId,
-      extraAttributes: { waId: event.user.userId },
-    }),
+  // A tap on eve's buttons resumes as the linked person. Continue on eve's
+  // session-limit prompt spends a cloud turn; past the cap it throws, so the
+  // session doesn't resume.
+  resolveInputAuth: (event) => resolveWhatsAppInputAuth(event),
   events: {
     // Replaces eve's default post. Unlike the default, the first line the model
     // writes before a tool call in a turn is sent too; planWhatsAppReply decides.
