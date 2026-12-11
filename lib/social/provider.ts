@@ -47,6 +47,7 @@ export interface SocialProvider {
     replyToPostId: string | null;
     onPendingRef: (ref: string) => Promise<void>;
     fetch?: typeof fetch;
+    sleep?: (ms: number) => Promise<void>;
   }): Promise<{ postId: string; url: string | null }>;
   checkPart(input: {
     accessToken: string;
