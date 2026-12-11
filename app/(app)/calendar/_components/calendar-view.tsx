@@ -154,7 +154,8 @@ export function CalendarView() {
           <h2 className="text-heading text-foreground">Waiting for an account</h2>
           <p className="text-small text-muted-foreground">
             These are approved. Connect the account on the Channels page and harpy schedules them. Ones approved
-            over a week ago, or over a day past their time, wait for you to Reschedule or Skip them.
+            over a week ago wait for you to Reschedule or Skip them. So do ones approved over a day ago whose
+            time passed more than a day ago.
           </p>
           <div className="flex flex-col">
             {week.waiting.map((item) => (
