@@ -17,8 +17,16 @@ vi.mock("@/lib/caps/daily", () => ({
   spendDailyCap: (...args: unknown[]) => spendDailyCap(...args),
 }));
 
+import { BrandAccessError } from "@/lib/brand-access";
 import { CAP_COPY } from "@/lib/caps/limits";
-import { CHAT_SEND_LIMIT, CHAT_SEND_WINDOW_SECONDS, checkWebSend, claimMessageOnce, releaseMessageClaim } from "@/lib/caps/web";
+import {
+  CHAT_SEND_LIMIT,
+  CHAT_SEND_WINDOW_SECONDS,
+  checkViewerSend,
+  checkWebSend,
+  claimMessageOnce,
+  releaseMessageClaim,
+} from "@/lib/caps/web";
 import { RateLimitError } from "@/lib/rate-limit";
 
 const viewer = { email: "a@x.com", id: "u1", image: null, name: "A" };
@@ -76,6 +84,39 @@ describe("checkWebSend", () => {
     assertUnderRateLimit.mockRejectedValue(new Error("redis down"));
 
     await expect(checkWebSend({ brandId: "b1", message: "hi", viewer })).rejects.toThrow("redis down");
+  });
+});
+
+describe("checkViewerSend", () => {
+  it("checks a respond without looking up the brand", async () => {
+    const brandIdFor = vi.fn();
+
+    expect(await checkViewerSend({ brandIdFor, message: null, viewer })).toEqual({ allowed: true });
+    expect(brandIdFor).not.toHaveBeenCalled();
+  });
+
+  it("checks a message against the viewer's brand", async () => {
+    const brandIdFor = vi.fn().mockResolvedValue("b1");
+
+    expect(await checkViewerSend({ brandIdFor, message: "hi", viewer })).toEqual({ allowed: true });
+    expect(brandIdFor).toHaveBeenCalledWith(viewer);
+    expect(peekDailyCap).toHaveBeenCalledWith(expect.objectContaining({ brandId: "b1" }));
+  });
+
+  it("refuses a removed or waiting person with the access copy instead of throwing", async () => {
+    const brandIdFor = vi.fn().mockRejectedValue(new BrandAccessError("not_allowed"));
+
+    expect(await checkViewerSend({ brandIdFor, message: "hi", viewer })).toEqual({
+      allowed: false,
+      message: "This account doesn't have access to harpy.",
+      retryAfter: 0,
+    });
+  });
+
+  it("rethrows any other lookup failure", async () => {
+    const brandIdFor = vi.fn().mockRejectedValue(new Error("db down"));
+
+    await expect(checkViewerSend({ brandIdFor, message: "hi", viewer })).rejects.toThrow("db down");
   });
 });
 

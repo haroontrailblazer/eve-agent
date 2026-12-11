@@ -121,6 +121,13 @@ describe("generateBrandImage", () => {
     expect(await generateBrandImage(input)).toEqual({ ok: false, message: "Couldn't check the image limit: redis down" });
   });
 
+  it("reports a person cap that could not be checked, without throwing", async () => {
+    mocks.spendDailyCap.mockRejectedValue(new Error("redis down"));
+    expect(await generateBrandImage(input)).toEqual({ ok: false, message: "Couldn't check the image limit: redis down" });
+    expect(mocks.enforceRateLimit).not.toHaveBeenCalled();
+    expect(mocks.generateOrEditImage).not.toHaveBeenCalled();
+  });
+
   it("reports a failed generation", async () => {
     mocks.generateOrEditImage.mockRejectedValue(new Error("refused"));
     expect(await generateBrandImage(input)).toEqual({

@@ -24,7 +24,14 @@ export async function generateBrandImage(input: {
   }
 
   // The per-person cap comes first. The brand's 50 a day stays the outer ceiling.
-  const daily = await spendDailyCap({ kind: "images", userId: input.userId, brandId: input.brandId });
+  // A cap that can't be checked returns a failure rather than throwing, so a
+  // workflow retry doesn't spend again.
+  let daily;
+  try {
+    daily = await spendDailyCap({ kind: "images", userId: input.userId, brandId: input.brandId });
+  } catch (error) {
+    return { ok: false, message: `Couldn't check the image limit: ${errorMessage(error)}` };
+  }
   if (!daily.ok) {
     return { ok: false, message: daily.message };
   }

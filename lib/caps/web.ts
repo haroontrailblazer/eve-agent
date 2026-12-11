@@ -1,3 +1,4 @@
+import { BrandAccessError, getBrandIdForUser } from "@/lib/brand-access";
 import type { Viewer } from "@/lib/chat/types";
 import { CAP_COPY } from "@/lib/caps/limits";
 import { peekDailyCap } from "@/lib/caps/daily";
@@ -49,6 +50,33 @@ export async function checkWebSend(input: {
   });
 
   return daily.ok ? { allowed: true } : { allowed: false, message: CAP_COPY.cloudTurns, retryAfter: 0 };
+}
+
+// checkWebSend for the signed-in viewer. A respond has no message and checks
+// nothing, so the brand isn't looked up. Someone removed or still waiting gets
+// the access copy eve auth would answer with, not a thrown error.
+export async function checkViewerSend(input: {
+  readonly viewer: Viewer;
+  readonly message: string | null;
+  readonly brandIdFor?: (viewer: Viewer) => Promise<string>;
+}): Promise<WebSendCheck> {
+  if (input.message === null) {
+    return { allowed: true };
+  }
+
+  let brandId: string;
+
+  try {
+    brandId = await (input.brandIdFor ?? getBrandIdForUser)(input.viewer);
+  } catch (error) {
+    if (error instanceof BrandAccessError) {
+      return { allowed: false, message: error.message, retryAfter: 0 };
+    }
+
+    throw error;
+  }
+
+  return checkWebSend({ brandId, message: input.message, viewer: input.viewer });
 }
 
 // True the first time a message is seen, false for a repeat within eve's retry window. eve's client

@@ -13,8 +13,7 @@ import {
 import type { IndexedChatEvent } from "@/lib/chat/event-rows";
 import { assertChatMessageLength } from "@/lib/chat/limits";
 import type { ChatListItem } from "@/lib/chat/types";
-import { CHAT_SEND_LIMIT, CHAT_SEND_WINDOW_SECONDS, checkWebSend } from "@/lib/caps/web";
-import { getBrandIdForUser } from "@/lib/brand-access";
+import { CHAT_SEND_LIMIT, CHAT_SEND_WINDOW_SECONDS, checkViewerSend } from "@/lib/caps/web";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { getServerViewer } from "@/lib/session";
 
@@ -45,11 +44,7 @@ export async function checkSendLimitAction(input?: { readonly message?: string }
     assertChatMessageLength(input.message);
   }
 
-  return checkWebSend({
-    brandId: await getBrandIdForUser(viewer),
-    message: input?.message ?? null,
-    viewer,
-  });
+  return checkViewerSend({ message: input?.message ?? null, viewer });
 }
 
 export async function markChatPendingMessageAction(input: {
