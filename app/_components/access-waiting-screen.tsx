@@ -26,7 +26,12 @@ export function AccessWaitingScreen({
     setBusy(true);
 
     try {
-      await authClient.signOut();
+      const result = await authClient.signOut();
+
+      if (result.error) {
+        throw new Error(result.error.message ?? "Could not sign out.");
+      }
+
       window.location.assign("/");
     } catch {
       showRequestError("Could not sign out.");
