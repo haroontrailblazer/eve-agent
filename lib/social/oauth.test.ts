@@ -10,12 +10,14 @@ const mocks = vi.hoisted(() => ({
   redis: true,
   upsert: vi.fn(),
   enqueue: vi.fn(),
+  scheduleWaiting: vi.fn(),
 }));
 vi.mock("@/lib/redis", () => ({
   getRedis: () => (mocks.redis ? { set: mocks.set, getdel: mocks.getdel } : null),
 }));
 vi.mock("@/lib/social/accounts", () => ({ upsertSocialAccount: mocks.upsert }));
 vi.mock("@/lib/jobs/store", () => ({ enqueueJob: mocks.enqueue }));
+vi.mock("@/lib/publish/schedule", () => ({ scheduleWaitingDrafts: mocks.scheduleWaiting }));
 
 const { createPkcePair, startConnect, finishConnect, connectRedirectPath } = await import("@/lib/social/oauth");
 

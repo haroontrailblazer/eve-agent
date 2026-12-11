@@ -1,0 +1,176 @@
+import { sql } from "drizzle-orm";
+import { db } from "@/lib/db/client";
+import { rawDraftRow, toDraftRecord } from "@/lib/drafts/records";
+import { normalizeProposedTime } from "@/lib/drafts/schedule";
+import { canApply } from "@/lib/drafts/state";
+import { getDraft } from "@/lib/drafts/store";
+import type { SocialPlatform } from "@/lib/drafts/types";
+import { requestWake } from "@/lib/jobs/qstash";
+import { cancelJob, enqueueJob } from "@/lib/jobs/store";
+import { approveDraft, type ReviewResult } from "@/lib/review";
+import { getSocialAccount } from "@/lib/social/accounts";
+
+// Approval hands a draft to the job queue. neon-http has no transactions, so
+// each state change is one conditional update; the publish job re-checks the
+// draft itself (Task 11), so a missed cancel cannot publish stale text.
+
+export const STUCK_PUBLISHING_MS = 600_000;
+const NOW_WINDOW_MS = 60_000;
+const WAITING_BATCH = 200;
+
+export type ScheduleOutcome =
+  | { readonly kind: "scheduled"; readonly at: string; readonly now: boolean }
+  | { readonly kind: "waiting_for_account" }
+  | { readonly kind: "not_schedulable" };
+
+const publishKey = (draftId: string) => `publish:${draftId}`;
+
+export async function schedulePublish(input: {
+  brandId: string;
+  draftId: string;
+  revision: number;
+  now: Date;
+}): Promise<ScheduleOutcome> {
+  const { brandId, draftId, revision, now } = input;
+  const draft = await getDraft(brandId, draftId);
+  if (
+    !draft ||
+    draft.revision !== revision ||
+    (draft.status !== "approved" && draft.status !== "failed" && draft.status !== "scheduled")
+  ) {
+    return { kind: "not_schedulable" };
+  }
+
+  const account = await getSocialAccount(brandId, draft.platform);
+  if (!account || account.status !== "active") return { kind: "waiting_for_account" };
+
+  const proposed = draft.scheduledAt ? Date.parse(draft.scheduledAt) : Number.NaN;
+  const later = !Number.isNaN(proposed) && proposed > now.getTime() + NOW_WINDOW_MS;
+  const at = later ? new Date(proposed) : now;
+
+  const result = await db.execute(sql`
+update "draft" set "status" = 'scheduled', "scheduled_at" = ${at.toISOString()}::timestamptz, "error" = null, "updated_at" = now()
+where "id" = ${draftId} and "brand_id" = ${brandId} and "revision" = ${revision} and "status" in ('approved', 'failed', 'scheduled')
+returning *`);
+  if (result.rows.length === 0) return { kind: "not_schedulable" };
+
+  const job = await enqueueJob({
+    brandId,
+    kind: "publish_post",
+    payload: { draftId, revision },
+    runAt: at,
+    dedupeKey: publishKey(draftId),
+  });
+  if (job) {
+    try {
+      await requestWake({ id: job.id, nextRunAt: job.nextRunAt });
+    } catch {
+      // The heartbeat requests the wake within 5 minutes.
+      console.error("wake request failed after scheduling");
+    }
+  }
+  return { kind: "scheduled", at: at.toISOString(), now: !later };
+}
+
+export async function approveAndSchedule(
+  input: Parameters<typeof approveDraft>[0] & { now: Date },
+): Promise<{ review: ReviewResult; schedule: ScheduleOutcome | null }> {
+  const { now, ...approval } = input;
+  const review = await approveDraft(approval);
+  if (!review.ok) return { review, schedule: null };
+  const schedule = await schedulePublish({
+    brandId: input.brandId,
+    draftId: input.draftId,
+    revision: review.draft.revision,
+    now,
+  });
+  return { review, schedule };
+}
+
+export async function retryDraft(input: {
+  brandId: string;
+  draftId: string;
+  expectedRevision: number;
+  now: Date;
+}): Promise<{ review: ReviewResult; schedule: ScheduleOutcome | null }> {
+  const current = await getDraft(input.brandId, input.draftId);
+  if (!current) return { review: { ok: false, reason: "not_found", draft: null }, schedule: null };
+  if (current.revision !== input.expectedRevision) {
+    return { review: { ok: false, reason: "stale", draft: current }, schedule: null };
+  }
+  if (!canApply("retry", current.status)) {
+    return { review: { ok: false, reason: "invalid_state", draft: current }, schedule: null };
+  }
+  const schedule = await schedulePublish({
+    brandId: input.brandId,
+    draftId: input.draftId,
+    revision: current.revision,
+    now: input.now,
+  });
+  return { review: { ok: true, draft: current }, schedule };
+}
+
+export async function rescheduleDraft(input: {
+  brandId: string;
+  draftId: string;
+  scheduledAt: string;
+  now: Date;
+}): Promise<{ ok: true; schedule: ScheduleOutcome } | { ok: false; message: string }> {
+  const time = normalizeProposedTime(input.scheduledAt, input.now);
+  if (!time.ok) return { ok: false, message: time.message };
+
+  const result = await db.execute(sql`
+update "draft" set "scheduled_at" = ${time.iso}::timestamptz, "updated_at" = now()
+where "id" = ${input.draftId} and "brand_id" = ${input.brandId} and "status" in ('approved', 'scheduled', 'failed')
+returning *`);
+  const row = result.rows[0];
+  if (!row) return { ok: false, message: "That draft changed. Showing the latest." };
+
+  const schedule = await schedulePublish({
+    brandId: input.brandId,
+    draftId: input.draftId,
+    revision: toDraftRecord(rawDraftRow(row)).revision,
+    now: input.now,
+  });
+  return { ok: true, schedule };
+}
+
+export async function cancelPublish(draftId: string): Promise<void> {
+  await cancelJob(publishKey(draftId));
+}
+
+export async function scheduleWaitingDrafts(input: {
+  brandId?: string;
+  platform?: SocialPlatform;
+  now: Date;
+}): Promise<number> {
+  const brandFilter = input.brandId ? sql` and d."brand_id" = ${input.brandId}` : sql``;
+  const platformFilter = input.platform ? sql` and d."platform" = ${input.platform}` : sql``;
+  const result = await db.execute(sql`
+select d."id", d."brand_id", d."revision" from "draft" d
+join "social_account" a on a."brand_id" = d."brand_id" and a."platform" = d."platform" and a."status" = 'active'
+where d."status" = 'approved'${brandFilter}${platformFilter}
+order by d."approved_at" nulls last
+limit ${WAITING_BATCH}`);
+
+  let scheduled = 0;
+  for (const row of result.rows) {
+    const outcome = await schedulePublish({
+      brandId: String(row.brand_id),
+      draftId: String(row.id),
+      revision: Number(row.revision),
+      now: input.now,
+    });
+    if (outcome.kind === "scheduled") scheduled += 1;
+  }
+  return scheduled;
+}
+
+export async function unscheduleForPlatform(input: { brandId: string; platform: SocialPlatform }): Promise<number> {
+  const result = await db.execute(sql`
+update "draft" set "status" = 'approved', "updated_at" = now()
+where "brand_id" = ${input.brandId} and "platform" = ${input.platform} and "status" = 'scheduled'
+returning "id"`);
+  for (const row of result.rows) await cancelPublish(String(row.id));
+  return result.rows.length;
+}

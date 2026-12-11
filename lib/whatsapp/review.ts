@@ -8,7 +8,11 @@ import { getDraft, listDraftsForIdea } from "@/lib/drafts/store";
 import type { DraftState, SocialPlatform } from "@/lib/drafts/types";
 import { PLATFORMS } from "@/lib/platforms";
 import { getRedis } from "@/lib/redis";
-import { approveDraft, type ReviewFailure, reviewFailureMessage, skipDraft } from "@/lib/review";
+import { getBrandSettings } from "@/lib/db/brands";
+import { scheduleMessage } from "@/lib/publish/copy";
+import { approveAndSchedule, cancelPublish, type ScheduleOutcome } from "@/lib/publish/schedule";
+import { type ReviewFailure, type ReviewResult, reviewFailureMessage, skipDraft } from "@/lib/review";
+import { isValidTimeZone } from "@/lib/time-zone";
 import { type HarpyAction, parseHarpyActionId } from "@/lib/whatsapp/cards";
 import { sendWhatsApp, textMessage } from "@/lib/whatsapp/cloud-api";
 import { COPY } from "@/lib/whatsapp/copy";
@@ -140,12 +144,24 @@ export async function handleHarpyAction(input: {
   }
 
   const target = { brandId, draftId, expectedRevision: revision, expectedStatus: "pending_review" } as const;
-  const result =
-    action.verb === "approve" ? await approveDraft({ ...target, via: "whatsapp" }) : await skipDraft(target);
+  let result: ReviewResult;
+  let schedule: ScheduleOutcome | null = null;
+  if (action.verb === "approve") {
+    ({ review: result, schedule } = await approveAndSchedule({ ...target, via: "whatsapp", now: new Date() }));
+  } else {
+    result = await skipDraft(target);
+    if (result.ok) await cancelPublish(draftId);
+  }
 
   if (result.ok) {
     const label = PLATFORMS[result.draft.platform].label;
-    await reply(waId, action.verb === "approve" ? COPY.approved(label) : COPY.skipped(label));
+    if (schedule) {
+      const settings = await getBrandSettings(brandId);
+      const timezone = settings && isValidTimeZone(settings.timezone) ? settings.timezone : "UTC";
+      await reply(waId, scheduleMessage(schedule, label, timezone));
+    } else {
+      await reply(waId, COPY.skipped(label));
+    }
     return;
   }
 

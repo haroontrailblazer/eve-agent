@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DraftRecord } from "@/lib/drafts/records";
 
 const mocks = vi.hoisted(() => ({
-  approveDraft: vi.fn(),
+  approveAndSchedule: vi.fn(),
+  cancelPublish: vi.fn(),
+  getBrandSettings: vi.fn(),
   skipDraft: vi.fn(),
   getDraft: vi.fn(),
   listDraftsForIdea: vi.fn(),
@@ -19,9 +21,13 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/review", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/review")>()),
-  approveDraft: mocks.approveDraft,
   skipDraft: mocks.skipDraft,
 }));
+vi.mock("@/lib/publish/schedule", () => ({
+  approveAndSchedule: mocks.approveAndSchedule,
+  cancelPublish: mocks.cancelPublish,
+}));
+vi.mock("@/lib/db/brands", () => ({ getBrandSettings: mocks.getBrandSettings }));
 vi.mock("@/lib/drafts/store", () => ({ getDraft: mocks.getDraft, listDraftsForIdea: mocks.listDraftsForIdea }));
 vi.mock("@/lib/whatsapp/cloud-api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/whatsapp/cloud-api")>()),
@@ -77,6 +83,7 @@ function sentTexts(): string[] {
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.hasRedis = true;
+  mocks.getBrandSettings.mockResolvedValue({ timezone: "UTC", name: "b" });
   mocks.redis.set.mockResolvedValue("OK");
   mocks.sendWhatsApp.mockResolvedValue({ ok: true, wamid: "wamid.out" });
   mocks.sendReviewCards.mockResolvedValue({ sent: 1, windowClosed: false, error: null, lastWamid: null });
@@ -134,28 +141,32 @@ describe("handleHarpyAction", () => {
   it("does nothing for a repeated tap", async () => {
     mocks.redis.set.mockResolvedValue(null);
     await handleHarpyAction({ ...base, action: { verb: "approve", draftId: "d1", revision: 2 } });
-    expect(mocks.approveDraft).not.toHaveBeenCalled();
+    expect(mocks.approveAndSchedule).not.toHaveBeenCalled();
     expect(mocks.sendWhatsApp).not.toHaveBeenCalled();
     expect(mocks.touchWindow).not.toHaveBeenCalled();
   });
 
   it("approves and confirms", async () => {
-    mocks.approveDraft.mockResolvedValue({ ok: true, draft: draft("d1", "approved", 2) });
+    mocks.approveAndSchedule.mockResolvedValue({
+      review: { ok: true, draft: draft("d1", "approved", 2) },
+      schedule: { kind: "scheduled", at: "2026-12-11T10:00:00.000Z", now: true },
+    });
     await handleHarpyAction({ ...base, action: { verb: "approve", draftId: "d1", revision: 2 } });
     expect(mocks.touchWindow).toHaveBeenCalledWith("4915");
-    expect(mocks.approveDraft).toHaveBeenCalledWith({
+    expect(mocks.approveAndSchedule).toHaveBeenCalledWith({
       brandId: "b1",
       draftId: "d1",
       expectedRevision: 2,
       via: "whatsapp",
       expectedStatus: "pending_review",
+      now: expect.any(Date),
     });
-    expect(sentTexts()).toEqual([COPY.approved("LinkedIn")]);
+    expect(sentTexts()).toEqual(["Publishing the LinkedIn post now. I'll send the link when it's live."]);
   });
 
   it("sends the stale message and the latest card when approve is stale", async () => {
     const current = draft("d1", "pending_review", 3);
-    mocks.approveDraft.mockResolvedValue({ ok: false, reason: "stale", draft: current });
+    mocks.approveAndSchedule.mockResolvedValue({ review: { ok: false, reason: "stale", draft: current }, schedule: null });
     await handleHarpyAction({ ...base, action: { verb: "approve", draftId: "d1", revision: 2 } });
     expect(sentTexts()).toEqual(["That draft changed. Showing the latest."]);
     expect(mocks.sendReviewCards).toHaveBeenCalledWith({
@@ -167,7 +178,7 @@ describe("handleHarpyAction", () => {
   });
 
   it("sends nothing for a second approve of the same card", async () => {
-    mocks.approveDraft.mockResolvedValue(failedTap(draft("d1", "approved", 2), 2, "approve"));
+    mocks.approveAndSchedule.mockResolvedValue({ review: failedTap(draft("d1", "approved", 2), 2, "approve"), schedule: null });
     await handleHarpyAction({ ...base, action: { verb: "approve", draftId: "d1", revision: 2 } });
     expect(mocks.sendWhatsApp).not.toHaveBeenCalled();
     expect(mocks.sendReviewCards).not.toHaveBeenCalled();
@@ -190,12 +201,12 @@ describe("handleHarpyAction", () => {
     mocks.skipDraft.mockResolvedValue(failedTap(draft("d1", "approved", 2), 2, "skip"));
     await handleHarpyAction({ ...base, action: { verb: "skip", draftId: "d1", revision: 2 } });
     expect(sentTexts()).toEqual([COPY.alreadyApproved]);
-    expect(COPY.alreadyApproved).toBe("That draft is already approved. It waits in Studio under Up next.");
+    expect(COPY.alreadyApproved).toBe("That draft is already approved.");
     expect(mocks.sendReviewCards).not.toHaveBeenCalled();
   });
 
   it("says the draft was skipped when approve hits a skipped draft", async () => {
-    mocks.approveDraft.mockResolvedValue(failedTap(draft("d1", "skipped", 2), 2, "approve"));
+    mocks.approveAndSchedule.mockResolvedValue({ review: failedTap(draft("d1", "skipped", 2), 2, "approve"), schedule: null });
     await handleHarpyAction({ ...base, action: { verb: "approve", draftId: "d1", revision: 2 } });
     expect(sentTexts()).toEqual([COPY.alreadySkipped]);
     expect(COPY.alreadySkipped).toBe("That draft was skipped. You can restore it in Studio.");
@@ -203,7 +214,7 @@ describe("handleHarpyAction", () => {
   });
 
   it("says the draft is approved when approve hits a newer approved revision", async () => {
-    mocks.approveDraft.mockResolvedValue(failedTap(draft("d1", "approved", 3), 2, "approve"));
+    mocks.approveAndSchedule.mockResolvedValue({ review: failedTap(draft("d1", "approved", 3), 2, "approve"), schedule: null });
     await handleHarpyAction({ ...base, action: { verb: "approve", draftId: "d1", revision: 2 } });
     expect(sentTexts()).toEqual([COPY.alreadyApproved]);
     expect(mocks.sendReviewCards).not.toHaveBeenCalled();
@@ -223,7 +234,7 @@ describe("handleHarpyAction", () => {
   });
 
   it("uses the general line for a draft in any other state", async () => {
-    mocks.approveDraft.mockResolvedValue(failedTap(draft("d1", "scheduled", 2), 2, "approve"));
+    mocks.approveAndSchedule.mockResolvedValue({ review: failedTap(draft("d1", "scheduled", 2), 2, "approve"), schedule: null });
     await handleHarpyAction({ ...base, action: { verb: "approve", draftId: "d1", revision: 2 } });
     expect(sentTexts()).toEqual(["That draft can't do that right now."]);
     expect(mocks.sendReviewCards).not.toHaveBeenCalled();
@@ -233,6 +244,28 @@ describe("handleHarpyAction", () => {
     mocks.skipDraft.mockResolvedValue({ ok: true, draft: draft("d1", "skipped", 2) });
     await handleHarpyAction({ ...base, action: { verb: "skip", draftId: "d1", revision: 2 } });
     expect(sentTexts()).toEqual([COPY.skipped("LinkedIn")]);
+    expect(mocks.cancelPublish).toHaveBeenCalledWith("d1");
+  });
+
+  it("cancels the publish job when a scheduled draft is skipped", async () => {
+    mocks.skipDraft.mockResolvedValue({ ok: true, draft: draft("d1", "skipped", 2) });
+    await handleHarpyAction({ ...base, action: { verb: "skip", draftId: "d1", revision: 2 } });
+    expect(mocks.cancelPublish).toHaveBeenCalledWith("d1");
+  });
+
+  it("does not cancel anything when the skip fails", async () => {
+    mocks.skipDraft.mockResolvedValue(failedTap(draft("d1", "approved", 2), 2, "skip"));
+    await handleHarpyAction({ ...base, action: { verb: "skip", draftId: "d1", revision: 2 } });
+    expect(mocks.cancelPublish).not.toHaveBeenCalled();
+  });
+
+  it("tells the owner to connect the account when none is active", async () => {
+    mocks.approveAndSchedule.mockResolvedValue({
+      review: { ok: true, draft: draft("d1", "approved", 2) },
+      schedule: { kind: "waiting_for_account" },
+    });
+    await handleHarpyAction({ ...base, action: { verb: "approve", draftId: "d1", revision: 2 } });
+    expect(sentTexts()).toEqual(["Approved. Connect LinkedIn on the Channels page and I'll schedule it."]);
   });
 
   it("says the draft is gone when it is missing", async () => {

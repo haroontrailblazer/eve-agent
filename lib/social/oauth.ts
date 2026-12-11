@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { SocialPlatform } from "@/lib/drafts/types";
 import { enqueueJob } from "@/lib/jobs/store";
+import { scheduleWaitingDrafts } from "@/lib/publish/schedule";
 import { getRedis } from "@/lib/redis";
 import { upsertSocialAccount } from "@/lib/social/accounts";
 import { getSocialAppConfig, socialCallbackUrl } from "@/lib/social/config";
@@ -126,6 +127,12 @@ export async function finishConnect(input: {
       runAt: new Date(input.now.getTime() + UPKEEP_DELAY_MS),
       dedupeKey: `upkeep:${account.id}`,
     });
+    try {
+      await scheduleWaitingDrafts({ brandId: input.brandId, platform: input.platform, now: input.now });
+    } catch {
+      // The heartbeat picks the waiting drafts up within 5 minutes.
+      console.error("scheduling waiting drafts after connect failed");
+    }
     return { ok: true, account };
   } catch (error) {
     if (error instanceof ProviderError) return { ok: false, reason: "exchange_failed" };

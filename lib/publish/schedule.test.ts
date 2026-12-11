@@ -1,0 +1,291 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { DraftRecord } from "@/lib/drafts/records";
+
+const mocks = vi.hoisted(() => ({
+  execute: vi.fn(),
+  getDraft: vi.fn(),
+  getSocialAccount: vi.fn(),
+  enqueueJob: vi.fn(),
+  cancelJob: vi.fn(),
+  requestWake: vi.fn(),
+  approveDraft: vi.fn(),
+}));
+
+vi.mock("@/lib/db/client", () => ({ db: { execute: mocks.execute } }));
+vi.mock("@/lib/drafts/store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/drafts/store")>()),
+  getDraft: mocks.getDraft,
+}));
+vi.mock("@/lib/social/accounts", () => ({ getSocialAccount: mocks.getSocialAccount }));
+vi.mock("@/lib/jobs/store", () => ({ enqueueJob: mocks.enqueueJob, cancelJob: mocks.cancelJob }));
+vi.mock("@/lib/jobs/qstash", () => ({ requestWake: mocks.requestWake }));
+vi.mock("@/lib/review", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/review")>()),
+  approveDraft: mocks.approveDraft,
+}));
+
+const {
+  approveAndSchedule,
+  cancelPublish,
+  rescheduleDraft,
+  retryDraft,
+  schedulePublish,
+  scheduleWaitingDrafts,
+  unscheduleForPlatform,
+} = await import("@/lib/publish/schedule");
+
+const NOW = new Date("2026-12-11T10:00:00.000Z");
+
+function draft(overrides: Partial<DraftRecord> = {}): DraftRecord {
+  return {
+    id: "d1",
+    ideaId: "i1",
+    brandId: "b1",
+    platform: "x",
+    status: "approved",
+    revision: 2,
+    hook: "h",
+    text: "t",
+    posts: [],
+    mediaIds: [],
+    imagePrompt: null,
+    scheduledAt: null,
+    approvedAt: null,
+    approvedVia: null,
+    notes: "",
+    revisionRequestedAt: null,
+    externalUrl: null,
+    createdAt: "2026-12-11T09:00:00.000Z",
+    updatedAt: "2026-12-11T09:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function rawRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "d1",
+    idea_id: "i1",
+    brand_id: "b1",
+    platform: "x",
+    status: "scheduled",
+    revision: 2,
+    hook: "h",
+    text: "t",
+    thread_parts: [],
+    media_ids: [],
+    image_prompt: null,
+    scheduled_at: null,
+    approved_at: null,
+    approved_via: null,
+    notes: "",
+    revision_requested_at: null,
+    external_url: null,
+    created_at: "2026-12-11T09:00:00.000Z",
+    updated_at: "2026-12-11T09:00:00.000Z",
+    ...overrides,
+  };
+}
+
+const ACTIVE = { id: "a1", status: "active" };
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  mocks.getSocialAccount.mockResolvedValue(ACTIVE);
+  mocks.enqueueJob.mockResolvedValue({ id: "j1", nextRunAt: NOW });
+  mocks.requestWake.mockResolvedValue(true);
+  mocks.cancelJob.mockResolvedValue(true);
+  mocks.execute.mockResolvedValue({ rows: [rawRow()] });
+});
+
+describe("schedulePublish", () => {
+  const input = { brandId: "b1", draftId: "d1", revision: 2, now: NOW };
+
+  it("waits for an account and writes nothing", async () => {
+    mocks.getDraft.mockResolvedValue(draft());
+    mocks.getSocialAccount.mockResolvedValue(null);
+    expect(await schedulePublish(input)).toEqual({ kind: "waiting_for_account" });
+    expect(mocks.getSocialAccount).toHaveBeenCalledWith("b1", "x");
+    expect(mocks.execute).not.toHaveBeenCalled();
+    expect(mocks.enqueueJob).not.toHaveBeenCalled();
+  });
+
+  it("waits when the account needs reauth", async () => {
+    mocks.getDraft.mockResolvedValue(draft());
+    mocks.getSocialAccount.mockResolvedValue({ id: "a1", status: "needs_reauth" });
+    expect(await schedulePublish(input)).toEqual({ kind: "waiting_for_account" });
+    expect(mocks.enqueueJob).not.toHaveBeenCalled();
+  });
+
+  it("schedules a time two hours ahead", async () => {
+    const at = new Date(NOW.getTime() + 2 * 3_600_000).toISOString();
+    mocks.getDraft.mockResolvedValue(draft({ scheduledAt: at }));
+    expect(await schedulePublish(input)).toEqual({ kind: "scheduled", at, now: false });
+    expect(mocks.enqueueJob).toHaveBeenCalledWith({
+      brandId: "b1",
+      kind: "publish_post",
+      payload: { draftId: "d1", revision: 2 },
+      runAt: new Date(at),
+      dedupeKey: "publish:d1",
+    });
+    expect(mocks.requestWake).toHaveBeenCalledWith({ id: "j1", nextRunAt: NOW });
+  });
+
+  it.each([
+    ["30 seconds ahead", new Date(NOW.getTime() + 30_000).toISOString()],
+    ["null", null],
+    ["in the past", new Date(NOW.getTime() - 3_600_000).toISOString()],
+  ])("publishes now when scheduled_at is %s", async (_label, scheduledAt) => {
+    mocks.getDraft.mockResolvedValue(draft({ scheduledAt }));
+    expect(await schedulePublish(input)).toEqual({ kind: "scheduled", at: NOW.toISOString(), now: true });
+    expect(mocks.enqueueJob).toHaveBeenCalledWith(expect.objectContaining({ runAt: NOW, dedupeKey: "publish:d1" }));
+  });
+
+  it("is not schedulable when the update returns no row", async () => {
+    mocks.getDraft.mockResolvedValue(draft());
+    mocks.execute.mockResolvedValue({ rows: [] });
+    expect(await schedulePublish(input)).toEqual({ kind: "not_schedulable" });
+    expect(mocks.enqueueJob).not.toHaveBeenCalled();
+  });
+
+  it("is not schedulable when the draft moved on", async () => {
+    mocks.getDraft.mockResolvedValue(draft({ revision: 3 }));
+    expect(await schedulePublish(input)).toEqual({ kind: "not_schedulable" });
+    mocks.getDraft.mockResolvedValue(draft({ status: "skipped" }));
+    expect(await schedulePublish(input)).toEqual({ kind: "not_schedulable" });
+    expect(mocks.execute).not.toHaveBeenCalled();
+  });
+
+  it("still reports scheduled when the wake request fails", async () => {
+    mocks.getDraft.mockResolvedValue(draft());
+    mocks.requestWake.mockRejectedValue(new Error("qstash down"));
+    expect((await schedulePublish(input)).kind).toBe("scheduled");
+  });
+});
+
+describe("approveAndSchedule", () => {
+  it("schedules the approved revision", async () => {
+    mocks.approveDraft.mockResolvedValue({ ok: true, draft: draft() });
+    mocks.getDraft.mockResolvedValue(draft());
+    const result = await approveAndSchedule({
+      brandId: "b1",
+      draftId: "d1",
+      expectedRevision: 2,
+      via: "web",
+      now: NOW,
+    });
+    expect(result.review.ok).toBe(true);
+    expect(result.schedule).toEqual({ kind: "scheduled", at: NOW.toISOString(), now: true });
+  });
+
+  it("does not schedule when approve fails", async () => {
+    mocks.approveDraft.mockResolvedValue({ ok: false, reason: "invalid_state", draft: draft() });
+    const result = await approveAndSchedule({ brandId: "b1", draftId: "d1", expectedRevision: 2, via: "web", now: NOW });
+    expect(result.schedule).toBeNull();
+    expect(mocks.enqueueJob).not.toHaveBeenCalled();
+  });
+
+  it("enqueues exactly once for two concurrent approvals", async () => {
+    mocks.approveDraft
+      .mockResolvedValueOnce({ ok: true, draft: draft() })
+      .mockResolvedValueOnce({ ok: false, reason: "invalid_state", draft: draft({ status: "scheduled" }) });
+    mocks.getDraft.mockResolvedValue(draft());
+    const args = { brandId: "b1", draftId: "d1", expectedRevision: 2, via: "whatsapp", now: NOW } as const;
+    const [first, second] = await Promise.all([approveAndSchedule(args), approveAndSchedule(args)]);
+    expect(first.schedule?.kind).toBe("scheduled");
+    expect(second.review).toMatchObject({ ok: false, reason: "invalid_state" });
+    expect(second.schedule).toBeNull();
+    expect(mocks.enqueueJob).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("retryDraft", () => {
+  const input = { brandId: "b1", draftId: "d1", expectedRevision: 2, now: NOW };
+
+  it("refuses a scheduled draft", async () => {
+    mocks.getDraft.mockResolvedValue(draft({ status: "scheduled" }));
+    const result = await retryDraft(input);
+    expect(result.review).toMatchObject({ ok: false, reason: "invalid_state" });
+    expect(result.schedule).toBeNull();
+    expect(mocks.execute).not.toHaveBeenCalled();
+    expect(mocks.enqueueJob).not.toHaveBeenCalled();
+  });
+
+  it("reports a missing or stale draft", async () => {
+    mocks.getDraft.mockResolvedValueOnce(null);
+    expect((await retryDraft(input)).review).toMatchObject({ ok: false, reason: "not_found" });
+    mocks.getDraft.mockResolvedValueOnce(draft({ status: "failed", revision: 5 }));
+    expect((await retryDraft(input)).review).toMatchObject({ ok: false, reason: "stale" });
+  });
+
+  it("publishes a failed draft now even when scheduled_at is past", async () => {
+    const past = new Date(NOW.getTime() - 3_600_000).toISOString();
+    mocks.getDraft.mockResolvedValue(draft({ status: "failed", scheduledAt: past }));
+    const result = await retryDraft(input);
+    expect(result.review.ok).toBe(true);
+    expect(result.schedule).toEqual({ kind: "scheduled", at: NOW.toISOString(), now: true });
+  });
+});
+
+describe("rescheduleDraft", () => {
+  it("rejects a time it cannot read", async () => {
+    expect(await rescheduleDraft({ brandId: "b1", draftId: "d1", scheduledAt: "not a time", now: NOW })).toEqual({
+      ok: false,
+      message: "I couldn't read that time.",
+    });
+    expect(mocks.execute).not.toHaveBeenCalled();
+  });
+
+  it("updates the time and schedules again", async () => {
+    const at = new Date(NOW.getTime() + 3 * 3_600_000).toISOString();
+    mocks.execute.mockResolvedValueOnce({ rows: [rawRow({ scheduled_at: at })] });
+    mocks.getDraft.mockResolvedValue(draft({ status: "scheduled", scheduledAt: at }));
+    mocks.execute.mockResolvedValueOnce({ rows: [rawRow({ scheduled_at: at })] });
+    const result = await rescheduleDraft({ brandId: "b1", draftId: "d1", scheduledAt: at, now: NOW });
+    expect(result).toEqual({ ok: true, schedule: { kind: "scheduled", at, now: false } });
+  });
+
+  it("says the draft changed when no row matches", async () => {
+    mocks.execute.mockResolvedValueOnce({ rows: [] });
+    const at = new Date(NOW.getTime() + 3 * 3_600_000).toISOString();
+    expect(await rescheduleDraft({ brandId: "b1", draftId: "d1", scheduledAt: at, now: NOW })).toEqual({
+      ok: false,
+      message: "That draft changed. Showing the latest.",
+    });
+  });
+});
+
+describe("scheduleWaitingDrafts", () => {
+  it("schedules every waiting approved draft and counts them", async () => {
+    mocks.execute.mockResolvedValueOnce({
+      rows: [
+        { id: "d1", brand_id: "b1", revision: 2 },
+        { id: "d2", brand_id: "b1", revision: 2 },
+      ],
+    });
+    mocks.getDraft.mockImplementation(async (_brand: string, id: string) => draft({ id }));
+    mocks.execute.mockResolvedValue({ rows: [rawRow()] });
+    expect(await scheduleWaitingDrafts({ brandId: "b1", platform: "x", now: NOW })).toBe(2);
+    expect(mocks.enqueueJob).toHaveBeenCalledTimes(2);
+  });
+
+  it("counts only drafts that were scheduled", async () => {
+    mocks.execute.mockResolvedValueOnce({ rows: [{ id: "d1", brand_id: "b1", revision: 2 }] });
+    mocks.getDraft.mockResolvedValue(draft());
+    mocks.getSocialAccount.mockResolvedValue(null);
+    expect(await scheduleWaitingDrafts({ now: NOW })).toBe(0);
+  });
+});
+
+describe("unscheduleForPlatform and cancelPublish", () => {
+  it("moves scheduled drafts back to approved and cancels their jobs", async () => {
+    mocks.execute.mockResolvedValueOnce({ rows: [{ id: "d1" }, { id: "d2" }] });
+    expect(await unscheduleForPlatform({ brandId: "b1", platform: "x" })).toBe(2);
+    expect(mocks.cancelJob).toHaveBeenCalledWith("publish:d1");
+    expect(mocks.cancelJob).toHaveBeenCalledWith("publish:d2");
+  });
+
+  it("cancels the publish job by key", async () => {
+    await cancelPublish("d9");
+    expect(mocks.cancelJob).toHaveBeenCalledWith("publish:d9");
+  });
+});

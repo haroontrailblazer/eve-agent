@@ -1,5 +1,6 @@
 import { requestWake, WAKE_HORIZON_MS } from "@/lib/jobs/qstash";
 import { listJobsNeedingWake } from "@/lib/jobs/store";
+import { scheduleWaitingDrafts } from "@/lib/publish/schedule";
 
 export type HeartbeatStep = (now: Date) => Promise<void>;
 
@@ -14,8 +15,11 @@ async function requestDueWakes(): Promise<void> {
   }
 }
 
-// Tasks 10 and 11 append steps.
-export const HEARTBEAT_STEPS: HeartbeatStep[] = [requestDueWakes];
+// Task 11 appends steps.
+export const HEARTBEAT_STEPS: HeartbeatStep[] = [
+  (now) => scheduleWaitingDrafts({ now }).then(() => undefined),
+  requestDueWakes,
+];
 
 export async function runHeartbeat(now: Date): Promise<void> {
   for (const step of HEARTBEAT_STEPS) {
