@@ -102,6 +102,7 @@ The status is stored only in the browser, along with the chosen model and "use t
   - Voice notes: 10 a day.
 - The owner (`HARPY_OWNER_EMAIL`) is never capped. The hourly limits and the $5 per-session budget still apply to everyone.
 - The counts use the existing Redis limiter, keyed by user. A cloud turn is counted once, where it starts: the web chat send, the Studio cloud run, and the WhatsApp and Slack inbound turn. The builder finds the one place each channel can count it, including Studio runs started from the browser through eve's sessions API.
+- Web counts are enforced on the server, in the eve auth function (`betterAuthEveAuth` in `lib/eve-auth.ts`) for requests that send a message, not only in the browser. Today the hourly `chat:send` limit is checked by a server action the browser calls first, so anyone who calls eve's session API directly skips it (access-requests final review, Important 1). When the server refuses a message for the cap, it answers 429 with the cap copy, and the browser shows it. Moving the hourly limit to the same place, so it isn't counted twice, is part of this work.
 - When a cap is reached:
   - harpy cloud turns: "You've used today's 20 harpy messages. Studio can keep drafting with the local writer on your computer. More messages tomorrow."
   - Images: "You've used today's 3 images. More tomorrow."
