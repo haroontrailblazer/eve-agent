@@ -37,6 +37,9 @@ import type { PublishedPart, SocialAccountRecord } from "@/lib/social/types";
 
 export const PUBLISHES_PER_DAY = 25;
 export const PUBLISH_RETRY_DELAYS_MS = [60_000, 300_000, 900_000] as const;
+// Token and check retries wait as long as the draft is late, within these.
+export const LATE_RETRY_MIN_MS = 60_000;
+export const LATE_RETRY_MAX_MS = 900_000;
 export const AMBIGUOUS_RECHECK_MS = 120_000;
 export const PART_TIME_BUDGET_MS = 150_000;
 
@@ -63,6 +66,7 @@ type Run = {
   readonly draft: DraftRecord;
   readonly label: string;
   readonly clock: () => Date;
+  readonly scheduledMs: number | null;
   // More than a day past scheduled_at: retryable token and check errors stop
   // retrying and tell the owner.
   readonly overdue: boolean;
@@ -90,10 +94,12 @@ function timeOf(iso: string | null): number | null {
 
 // Conditional draft writes. Each guards on id, brand, revision and status.
 
+// Still due by the database clock: a reschedule to later between the load and
+// this claim must not publish now.
 async function claimDraft(draft: DraftRecord): Promise<boolean> {
   const result = await db.execute(sql`
 update "draft" set "status" = 'publishing', "updated_at" = now()
-where "id" = ${draft.id} and "brand_id" = ${draft.brandId} and "revision" = ${draft.revision} and "status" = 'scheduled'
+where "id" = ${draft.id} and "brand_id" = ${draft.brandId} and "revision" = ${draft.revision} and "status" = 'scheduled' and ("scheduled_at" is null or "scheduled_at" <= now() + interval '30 seconds')
 returning *`);
   return result.rows.length > 0;
 }
@@ -228,8 +234,19 @@ async function settleError(run: Run, error: unknown, attempts: number, phase: Ph
     await finishPublication(run.publication.id, "failed", message);
   }
   await returnToScheduled(run.draft);
-  const backoff = PUBLISH_RETRY_DELAYS_MS[Math.max(attempts, 1) - 1] ?? PUBLISH_RETRY_DELAYS_MS[0];
+  // A send backs off by its attempt count. Token and check errors don't count
+  // attempts, so they wait as long as the draft is late (60 s to 15 min).
+  const backoff =
+    phase === "send"
+      ? (PUBLISH_RETRY_DELAYS_MS[Math.max(attempts, 1) - 1] ?? PUBLISH_RETRY_DELAYS_MS[0])
+      : lateRetryDelay(run);
   return { kind: "retry", at: later(run.clock, Math.max(backoff, known?.retryAfterMs ?? 0)), error: message };
+}
+
+function lateRetryDelay(run: Run): number {
+  if (run.scheduledMs === null) return LATE_RETRY_MIN_MS;
+  const late = run.clock().getTime() - run.scheduledMs;
+  return Math.min(LATE_RETRY_MAX_MS, Math.max(LATE_RETRY_MIN_MS, late));
 }
 
 export async function runPublishJob(
@@ -262,6 +279,7 @@ export async function runPublishJob(
     draft,
     label: PLATFORMS[draft.platform].label,
     clock,
+    scheduledMs,
     overdue: scheduledMs !== null && now.getTime() - scheduledMs > DAY_MS,
     account: null,
     publication: null,

@@ -16,11 +16,13 @@ async function requestDueWakes(): Promise<void> {
   }
 }
 
+// The steps that enqueue jobs run first, so requestDueWakes asks for their
+// wakes on the same beat instead of the next one.
 export const HEARTBEAT_STEPS: HeartbeatStep[] = [
-  (now) => scheduleWaitingDrafts({ now }).then(() => undefined),
-  requestDueWakes,
   recoverStuckPublishing,
+  (now) => scheduleWaitingDrafts({ now }).then(() => undefined),
   ensureUpkeepJobs,
+  requestDueWakes,
 ];
 
 export async function runHeartbeat(now: Date): Promise<void> {

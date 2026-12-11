@@ -178,6 +178,11 @@ async function fakeExecute(query: unknown) {
   const allowed = [...q.sql.slice(q.sql.lastIndexOf("where")).matchAll(/'(\w+)'/g)].map((m) => m[1]);
   if (!allowed.includes(draft.status)) return { rows: [] };
   const target = /set "status" = '(\w+)'/.exec(q.sql)?.[1];
+  // The claim's due guard, with the database clock at NOW.
+  const due = `("scheduled_at" is null or "scheduled_at" <= now() + interval '30 seconds')`;
+  if (q.sql.includes(due) && draft.scheduledAt && Date.parse(draft.scheduledAt) > NOW.getTime() + 30_000) {
+    return { rows: [] };
+  }
   switch (target) {
     case "publishing":
     case "scheduled":
@@ -477,6 +482,26 @@ describe("runPublishJob: claim and checks", () => {
     expect(provider.publishPart.mock.calls[0]?.[0]).toMatchObject({ text: "two", replyToPostId: "t0" });
     expect(draftOf().status).toBe("published");
     expect(mocks.countSentSince).not.toHaveBeenCalled();
+  });
+
+  it("claims only a draft that is still due (M2)", async () => {
+    addDraft();
+    await runPublishJob(job(), NOW, deps(fakeProvider()));
+    expect(claims()[0]?.sql).toContain(
+      `and "status" = 'scheduled' and ("scheduled_at" is null or "scheduled_at" <= now() + interval '30 seconds')`,
+    );
+  });
+
+  it("does not publish a draft rescheduled to later between load and claim (M2)", async () => {
+    const draft = addDraft();
+    mocks.getDraft.mockResolvedValueOnce({ ...draft });
+    draft.scheduledAt = at(2 * 3_600_000).toISOString();
+    const provider = fakeProvider();
+    expect(await runPublishJob(job(), NOW, deps(provider))).toEqual({ kind: "done" });
+    expect(claims()).toHaveLength(1);
+    expect(draftOf().status).toBe("scheduled");
+    expect(mocks.openPublication).not.toHaveBeenCalled();
+    expect(provider.publishPart).not.toHaveBeenCalled();
   });
 
   it("returns done without opening a publication when another run claimed the draft", async () => {
@@ -829,6 +854,41 @@ describe("runPublishJob: provider errors", () => {
     expect(await runPublishJob(job(), NOW, deps(provider))).toEqual({ kind: "done" });
     expect(provider.checkPart).toHaveBeenCalledTimes(1);
     expect(draftOf().status).toBe("published");
+  });
+
+  // I3: token and check retries back off with how late the draft is, so a
+  // stuck draft wakes about 100 times a day instead of 1,440.
+  it.each([
+    ["30 s", 30_000, 60_000],
+    ["5 min", 300_000, 300_000],
+    ["2 h", 2 * 3_600_000, 900_000],
+  ])("retries a retryable token error on a draft %s overdue after clamp(lateness, 60 s, 15 min)", async (_label, late, delay) => {
+    addDraft({ scheduledAt: at(-late).toISOString() });
+    mocks.getAccessToken.mockRejectedValue(retryable("Bad Gateway"));
+    expect(await runPublishJob(job(), NOW, deps(fakeProvider()))).toMatchObject({ kind: "retry", at: at(delay) });
+    expect(draftOf().status).toBe("scheduled");
+  });
+
+  it("retries a token error after 60 s when the draft has no time", async () => {
+    addDraft({ scheduledAt: null });
+    mocks.getAccessToken.mockRejectedValue(retryable("Bad Gateway"));
+    expect(await runPublishJob(job(), NOW, deps(fakeProvider()))).toMatchObject({ kind: "retry", at: at(60_000) });
+  });
+
+  it("keeps a longer Retry-After on a token error", async () => {
+    addDraft({ scheduledAt: at(-30_000).toISOString() });
+    mocks.getAccessToken.mockRejectedValue(retryable("Too Many Requests", 120_000));
+    expect(await runPublishJob(job(), NOW, deps(fakeProvider()))).toMatchObject({ kind: "retry", at: at(120_000) });
+  });
+
+  it("backs off a retryable check error on a draft 2 h overdue by 15 minutes", async () => {
+    addDraft({ scheduledAt: at(-2 * 3_600_000).toISOString() });
+    addPublication("d1", 3, { status: "ambiguous", attempts: 1 });
+    const provider = fakeProvider();
+    provider.checkPart.mockRejectedValue(retryable("Service Unavailable"));
+    expect(await runPublishJob(job(), NOW, deps(provider))).toMatchObject({ kind: "retry", at: at(900_000) });
+    expect(provider.publishPart).not.toHaveBeenCalled();
+    expect(draftOf().status).toBe("scheduled");
   });
 
   it("fails a token error still retryable a day late with the reconnect copy, without touching the account (R14)", async () => {
