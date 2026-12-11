@@ -5,6 +5,7 @@ const getSession = vi.fn();
 const getBrandIdForUser = vi.fn();
 const spendDailyCap = vi.fn();
 const enforceRateLimit = vi.fn();
+const claimMessageOnce = vi.fn();
 
 vi.mock("@/lib/auth", () => ({
   auth: { api: { getSession: (...args: unknown[]) => getSession(...args) } },
@@ -17,6 +18,10 @@ vi.mock("@/lib/brand-access", async (importOriginal) => ({
 
 vi.mock("@/lib/caps/daily", () => ({
   spendDailyCap: (...args: unknown[]) => spendDailyCap(...args),
+}));
+vi.mock("@/lib/caps/web", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/caps/web")>()),
+  claimMessageOnce: (...args: unknown[]) => claimMessageOnce(...args),
 }));
 vi.mock("@/lib/rate-limit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/rate-limit")>()),
@@ -35,6 +40,13 @@ beforeEach(() => {
   getBrandIdForUser.mockReset().mockResolvedValue("b1");
   spendDailyCap.mockReset().mockResolvedValue({ ok: true });
   enforceRateLimit.mockReset().mockResolvedValue(undefined);
+  const seen = new Set<string>();
+  claimMessageOnce.mockReset().mockImplementation(async ({ fingerprint, userId }: { fingerprint: string; userId: string }) => {
+    const key = `${userId}:${fingerprint}`;
+    const fresh = !seen.has(key);
+    seen.add(key);
+    return fresh;
+  });
 });
 
 function post(path: string, body: unknown) {
@@ -142,5 +154,22 @@ describe("betterAuthEveAuth", () => {
 
     expect(error).not.toBeInstanceOf(ForbiddenError);
     expect(error.message).toBe("redis down");
+  });
+
+  it("two identical message POSTs spend once", async () => {
+    await betterAuthEveAuth?.(post("/eve/v1/session/s1", { message: "hi" }));
+    const retried = await betterAuthEveAuth?.(post("/eve/v1/session/s1", { message: "hi" }));
+
+    expect(retried?.attributes).toMatchObject({ brandId: "b1" });
+    expect(enforceRateLimit).toHaveBeenCalledTimes(1);
+    expect(spendDailyCap).toHaveBeenCalledTimes(1);
+  });
+
+  it("different bodies spend twice", async () => {
+    await betterAuthEveAuth?.(post("/eve/v1/session/s1", { message: "hi" }));
+    await betterAuthEveAuth?.(post("/eve/v1/session/s1", { message: "hi again" }));
+
+    expect(enforceRateLimit).toHaveBeenCalledTimes(2);
+    expect(spendDailyCap).toHaveBeenCalledTimes(2);
   });
 });

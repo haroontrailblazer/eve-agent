@@ -4,19 +4,21 @@ const assertUnderRateLimit = vi.fn();
 const enforceRateLimit = vi.fn();
 const peekDailyCap = vi.fn();
 const spendDailyCap = vi.fn();
+const getRedis = vi.fn();
 
 vi.mock("@/lib/rate-limit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/rate-limit")>()),
   assertUnderRateLimit: (...args: unknown[]) => assertUnderRateLimit(...args),
   enforceRateLimit: (...args: unknown[]) => enforceRateLimit(...args),
 }));
+vi.mock("@/lib/redis", () => ({ getRedis: () => getRedis() }));
 vi.mock("@/lib/caps/daily", () => ({
   peekDailyCap: (...args: unknown[]) => peekDailyCap(...args),
   spendDailyCap: (...args: unknown[]) => spendDailyCap(...args),
 }));
 
 import { CAP_COPY } from "@/lib/caps/limits";
-import { CHAT_SEND_LIMIT, CHAT_SEND_WINDOW_SECONDS, checkWebSend } from "@/lib/caps/web";
+import { CHAT_SEND_LIMIT, CHAT_SEND_WINDOW_SECONDS, checkWebSend, claimMessageOnce } from "@/lib/caps/web";
 import { RateLimitError } from "@/lib/rate-limit";
 
 const viewer = { email: "a@x.com", id: "u1", image: null, name: "A" };
@@ -26,6 +28,7 @@ beforeEach(() => {
   enforceRateLimit.mockReset();
   peekDailyCap.mockReset().mockResolvedValue({ ok: true });
   spendDailyCap.mockReset();
+  getRedis.mockReset().mockReturnValue(null);
 });
 
 describe("checkWebSend", () => {
@@ -73,5 +76,31 @@ describe("checkWebSend", () => {
     assertUnderRateLimit.mockRejectedValue(new Error("redis down"));
 
     await expect(checkWebSend({ brandId: "b1", message: "hi", viewer })).rejects.toThrow("redis down");
+  });
+});
+
+describe("claimMessageOnce", () => {
+  it("is true the first time and false for a repeat", async () => {
+    const store = new Map<string, string>();
+    const set = vi.fn(async (key: string, value: string, options: { ex: number; nx: boolean }) => {
+      if (options.nx && store.has(key)) return null;
+      store.set(key, value);
+      return "OK";
+    });
+    getRedis.mockReturnValue({ set });
+
+    expect(await claimMessageOnce({ fingerprint: "f", userId: "u1" })).toBe(true);
+    expect(await claimMessageOnce({ fingerprint: "f", userId: "u1" })).toBe(false);
+    expect(set).toHaveBeenCalledWith("eve:msg:u1:f", "1", { ex: 60, nx: true });
+  });
+
+  it("is true when Redis is not configured", async () => {
+    expect(await claimMessageOnce({ fingerprint: "f", userId: "u1" })).toBe(true);
+  });
+
+  it("propagates a Redis error", async () => {
+    getRedis.mockReturnValue({ set: async () => Promise.reject(new Error("redis down")) });
+
+    await expect(claimMessageOnce({ fingerprint: "f", userId: "u1" })).rejects.toThrow("redis down");
   });
 });

@@ -1,6 +1,7 @@
 import type { Viewer } from "@/lib/chat/types";
 import { CAP_COPY } from "@/lib/caps/limits";
 import { peekDailyCap } from "@/lib/caps/daily";
+import { getRedis } from "@/lib/redis";
 import { RateLimitError, assertUnderRateLimit, type LimitOptions } from "@/lib/rate-limit";
 
 export const CHAT_SEND_LIMIT = 25;
@@ -48,4 +49,21 @@ export async function checkWebSend(input: {
   });
 
   return daily.ok ? { allowed: true } : { allowed: false, message: CAP_COPY.cloudTurns, retryAfter: 0 };
+}
+
+// True the first time a message is seen, false for a repeat within a minute. eve's client
+// retries a send on 409 session_not_ready after auth has run, and one message must count once.
+export async function claimMessageOnce(input: {
+  readonly userId: string;
+  readonly fingerprint: string;
+}): Promise<boolean> {
+  const client = getRedis();
+
+  if (!client) {
+    return true;
+  }
+
+  const claimed = await client.set(`eve:msg:${input.userId}:${input.fingerprint}`, "1", { ex: 60, nx: true });
+
+  return claimed !== null;
 }

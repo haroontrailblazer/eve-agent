@@ -3,8 +3,8 @@ import { auth } from "@/lib/auth";
 import { BrandAccessError, getBrandIdForUser } from "@/lib/brand-access";
 import { spendDailyCap } from "@/lib/caps/daily";
 import { CAP_COPY } from "@/lib/caps/limits";
-import { chatSendLimit } from "@/lib/caps/web";
-import { classifyEveRequest } from "@/lib/eve-request";
+import { chatSendLimit, claimMessageOnce } from "@/lib/caps/web";
+import { classifyEveRequest, messageFingerprint } from "@/lib/eve-request";
 import { RateLimitError, enforceRateLimit } from "@/lib/rate-limit";
 import { isAppConfigured } from "@/lib/setup";
 
@@ -36,7 +36,8 @@ export const betterAuthEveAuth: AuthFn<Request> = async (request) => {
 
   const kind = await classifyEveRequest(request);
 
-  if (kind !== "other") {
+  // A retry of the same message (eve retries on 409 session_not_ready) is let through uncounted.
+  if (kind !== "other" && (await claimMessageOnce({ fingerprint: await messageFingerprint(request), userId: id }))) {
     if (kind === "message") {
       await enforceRateLimit(chatSendLimit(id)).catch((error: unknown) => {
         if (error instanceof RateLimitError) {

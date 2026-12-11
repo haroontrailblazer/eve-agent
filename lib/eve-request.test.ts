@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyEveRequest } from "@/lib/eve-request";
+import { classifyEveRequest, messageFingerprint } from "@/lib/eve-request";
 
 const base = "https://harpy.test";
 
@@ -63,6 +63,25 @@ describe("classifyEveRequest", () => {
     const request = post("/eve/v1/session", { message: "hi" });
 
     await classifyEveRequest(request);
+
+    expect(await request.json()).toEqual({ message: "hi" });
+  });
+});
+
+describe("messageFingerprint", () => {
+  it("is stable for the same path and body, and changes with either", async () => {
+    const a = await messageFingerprint(post("/eve/v1/session/s1", { message: "hi" }));
+
+    expect(a).toMatch(/^[0-9a-f]{64}$/);
+    expect(await messageFingerprint(post("/eve/v1/session/s1", { message: "hi" }))).toBe(a);
+    expect(await messageFingerprint(post("/eve/v1/session/s2", { message: "hi" }))).not.toBe(a);
+    expect(await messageFingerprint(post("/eve/v1/session/s1", { message: "yo" }))).not.toBe(a);
+  });
+
+  it("leaves the body readable", async () => {
+    const request = post("/eve/v1/session/s1", { message: "hi" });
+
+    await messageFingerprint(request);
 
     expect(await request.json()).toEqual({ message: "hi" });
   });

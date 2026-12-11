@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import { STUDIO_REQUEST_PREFIX } from "@/lib/studio/requests";
 
 export type EveRequestKind = "message" | "studio_message" | "other";
@@ -32,4 +33,18 @@ export async function classifyEveRequest(request: Request): Promise<EveRequestKi
   }
 
   return typeof message === "string" && message.startsWith(STUDIO_REQUEST_PREFIX) ? "studio_message" : "message";
+}
+
+// Identifies one message, so a retry of the same POST (eve's client retries on 409
+// session_not_ready) is recognised. An unreadable body gets a unique value and counts.
+export async function messageFingerprint(request: Request): Promise<string> {
+  try {
+    const text = await request.clone().text();
+
+    return createHash("sha256")
+      .update(`${new URL(request.url).pathname}\n${text}`)
+      .digest("hex");
+  } catch {
+    return randomUUID();
+  }
 }
